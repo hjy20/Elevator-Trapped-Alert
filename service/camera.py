@@ -246,6 +246,8 @@ _WARNED: Dict[str, int] = {}
 
 _FRAME_CACHE: Dict[Tuple[str, int], Tuple[int, bytes]] = {}
 _DECODE_COUNT = 0
+# source_kpts.jsonl 路径 -> (mtime, size, 每帧「卡住」标记)；文件变了自动重算
+_STUCK_CACHE: Dict[str, Tuple[float, int, List[bool]]] = {}
 
 
 def _warn_once(key: str, message: str, *args: Any) -> None:
@@ -523,6 +525,7 @@ def invalidate_sources() -> None:
     """上传完成/删除后失效上传源缓存（demo 缓存不动）。"""
     global _UPLOAD_CACHE
     _UPLOAD_CACHE = None
+    _STUCK_CACHE.clear()
     _KPT_STORE.clear()
 
 
@@ -1097,6 +1100,30 @@ def _has_value(value: Any) -> bool:
     return str(value).strip() != ""
 
 
+def _stuck_flags(source: CameraSource) -> List[bool]:
+    """每帧「门口重复动作」标记；与上传判决共用 service/stuck.py。"""
+    path = source.kpts_path
+    if path is None:
+        return []
+    try:
+        stat = path.stat()
+    except OSError:
+        return []
+    key = str(path)
+    cached = _STUCK_CACHE.get(key)
+    if cached is not None and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
+        return cached[2]
+    try:
+        from .stuck import detect_stuck_file
+
+        flags = detect_stuck_file(path)
+    except Exception:  # noqa: BLE001
+        log.warning("stuck_detect_failed source=%s", source.source_id, exc_info=True)
+        flags = []
+    _STUCK_CACHE[key] = (stat.st_mtime, stat.st_size, flags)
+    return flags
+
+
 def kpts_payload(
     source_id: str,
     from_frame: Any = None,
@@ -1148,6 +1175,14 @@ def kpts_payload(
         clamped = True
 
     frames = kpt_store().frames(source)[index: index + real_count]
+    stuck_flags = _stuck_flags(source)
+    items: List[Dict[str, Any]] = []
+    for offset, frame in enumerate(frames):
+        item = frame.as_public()
+        position = index + offset
+        if stuck_flags and position < len(stuck_flags):
+            item["stuck"] = bool(stuck_flags[position])
+        items.append(item)
     return {
         "source_id": source.source_id,
         "fps": float(source.fps),
@@ -1158,7 +1193,7 @@ def kpts_payload(
         "clamped": clamped,
         "aligned": bool(state.aligned),
         "offset_ms": int(state.offset_ms),
-        "items": [frame.as_public() for frame in frames],
+        "items": items,
     }
 
 

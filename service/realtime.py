@@ -57,6 +57,8 @@ RT_ERROR_CODES: Tuple[str, ...] = (
 
 _RECONNECT_DELAYS = (1, 2, 4, 8, 16)
 _HEARTBEAT_MS = 5000
+# trapped 必须连续为假满 10s 才重新武装边沿（防门区/人数抖动导致同一困人事件反复上报）
+_REARM_HOLD_MS = 10000
 _JPEG_QUALITY = 70
 
 
@@ -123,17 +125,35 @@ class _FeatState:
 
 
 class EdgeDetector:
-    """`trapped` 假→真边沿检测（`REQ-RT-023`）。"""
+    """`trapped` 假→真边沿检测（`REQ-RT-023`）。
 
-    def __init__(self) -> None:
-        self._armed = False
+    `hold_ms > 0` 时增加「回落保持」：`trapped` 必须连续为假满 `hold_ms` 才重新武装。
+    门区距离/人数在阈值附近抖动时，同一困人事件会反复真假切换；没有保持时间的话，
+    每次假→真都会再上报一条重复告警。
+    """
 
-    def update(self, trapped: bool) -> bool:
-        if trapped and not self._armed:
+    def __init__(self, hold_ms: int = 0) -> None:
+        self._armed = True
+        self._hold_ms = max(0, int(hold_ms))
+        self._false_since: Optional[int] = None
+
+    def update(self, trapped: bool, now_ms: Optional[int] = None) -> bool:
+        if trapped:
+            self._false_since = None
+            if self._armed:
+                self._armed = False
+                return True
+            return False
+        if self._hold_ms <= 0 or now_ms is None:
+            # 没有保持时间/时间基准时保持旧语义：一回落就重新武装
             self._armed = True
-            return True
-        if not trapped:
-            self._armed = False
+            self._false_since = None
+            return False
+        if self._false_since is None:
+            self._false_since = int(now_ms)
+        if int(now_ms) - self._false_since >= self._hold_ms:
+            self._armed = True
+            self._false_since = None
         return False
 
 
@@ -734,7 +754,7 @@ class _Worker(threading.Thread):
         except Exception:  # noqa: BLE001
             background = None
         feat = _FeatState()
-        edge = EdgeDetector()
+        edge = EdgeDetector(_REARM_HOLD_MS)
         model_path = _pose_model_path()
         if model_path is not None:
             try:
@@ -839,7 +859,7 @@ class _Worker(threading.Thread):
                 if decision.urgency > 2:
                     decision = replace(decision, urgency=2, event_type="trapped")
 
-                if edge.update(bool(decision.trapped)):
+                if edge.update(bool(decision.trapped), int(decision.ts)):
                     self._call_emit(decision)
                 if decision.trapped and not decision.reason:
                     pass

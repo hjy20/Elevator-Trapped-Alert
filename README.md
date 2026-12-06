@@ -103,6 +103,7 @@ Elevator-Trapped-Alert/
 | POST | `/api/v1/edge/report` | 接收 B 的 `Decision`，去重后落库 |
 | GET | `/api/v1/alerts?status=active` | 活动告警（`acked` / `all` 亦可） |
 | POST | `/api/v1/alerts/{id}/ack` | 确认处置 |
+| DELETE | `/api/v1/alerts?status=all` | 一键删除告警（默认含已处置，看板按钮） |
 | GET | `/api/v1/stats` | 看板统计（今日告警 / 未处理 / 平均响应 / 设备在线） |
 | GET | `/api/v1/devices` | 设备在线状态（`last_seen` 超 2 分钟视为离线） |
 | POST | `/api/v1/upload/video` | 上传真实视频（raw body + 设备/录制时间/楼层头） |
@@ -127,7 +128,8 @@ Elevator-Trapped-Alert/
 `/api/v1/health` 的 `degraded` 字段与看板右上角状态可直接看到实际模式。
 
 Redis 两个用途：告警去重（`alert:{device_id}:{urgency}`，SETNX + 30s TTL）、
-最新状态缓存（`state:{device_id}`，TTL 60s）。
+最新状态缓存（`state:{device_id}`，TTL 60s）。另在落库前按「设备 + 事件 + 紧急度 + 楼层」
+查一次活动告警：同一事件只要还没被处置，就不再重复入库（30s 窗口只做抖动防抖）。
 
 ---
 

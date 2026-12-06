@@ -105,6 +105,9 @@
   .ack:hover { border-color: var(--muted); background: var(--panel); }
   .ack.confirming { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
   .ack:disabled { opacity: .65; cursor: progress; }
+  #clearAlerts { margin-left: auto; }
+  #clearAlerts.confirming { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
+  #clearAlerts:disabled { opacity: .65; cursor: progress; }
 
   .devices { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
   .lm-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px 14px; }
@@ -113,9 +116,6 @@
   .lm-item b { display: block; font-size: 19px; line-height: 1.3; font-variant-numeric: tabular-nums; }
   .lm-item b.hot { color: var(--u3); }
   .lm-item b.warn { color: var(--u2); }
-  .lm-persons { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 4px; }
-  .lm-person { font-size: 12.5px; color: var(--muted); }
-  .lm-person b { color: var(--text); font-weight: 600; }
   .dev { display: flex; align-items: center; gap: 10px; padding: 10px 12px;
          background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
   .dev .name { font-family: Consolas, monospace; font-size: 13.5px; }
@@ -191,6 +191,15 @@
                padding: 5px 9px; max-width: 80%; }
   .cam-wm { position: absolute; right: 8px; bottom: 8px; font-size: 12px; color: #e6eef7;
             background: rgba(6, 10, 14, .82); padding: 2px 7px; border-radius: 6px; }
+  .cam-big-exit { display: none; position: absolute; top: 10px; right: 10px; z-index: 4;
+                 padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .35);
+                 background: rgba(8, 12, 18, .8); color: #fff; font-size: 13px; cursor: pointer; }
+  #camPanel.cam-big { position: fixed; inset: 0; z-index: 95; margin: 0; border: 0; border-radius: 0;
+                     background: #03060a; display: flex; flex-direction: column; }
+  #camPanel.cam-big .cam-media { flex: 1 1 auto; height: auto; max-height: none; aspect-ratio: auto; min-height: 0; }
+  #camPanel.cam-big .cam-big-exit { display: block; }
+  #camPanel.cam-big .cam-badge { font-size: 14px; }
+  html.cam-big-lock, body.cam-big-lock { overflow: hidden; }
   .cam-ctrl { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); }
   .cam-ctrl .link-btn { min-height: 30px; }
   .cam-msg { font-size: 12.5px; color: var(--muted); padding: 0 12px 10px; min-height: 18px; }
@@ -289,6 +298,7 @@
         <button type="button" role="tab" id="tabAcked" aria-selected="false" data-status="acked">已处置</button>
       </div>
       <span id="listMeta" class="muted"></span>
+      <button id="clearAlerts" type="button" class="link-btn" aria-label="一键删除全部告警记录（含已处置）" title="删除全部告警（活动 + 已处置），不可恢复">一键删除</button>
     </div>
     <div id="list" class="list"><div class="empty">正在连接…</div></div>
   </section>
@@ -302,17 +312,19 @@
         </select>
         <span id="camState" class="cam-state">加载中…</span>
         <button id="doorBtn" type="button" class="link-btn" aria-pressed="false" aria-label="标定实时画面的门区">标定门区</button>
-        <button id="camModeBtn" type="button" class="link-btn" aria-pressed="false" aria-label="切换实时摄像头与演示画面，当前：演示画面">演示画面</button>
+        <button id="camModeBtn" type="button" class="link-btn" aria-pressed="false" aria-label="切换实时摄像头与上传回放，当前：回放画面">回放画面</button>
       </div>
       <div class="cam-media" id="camMark">
         <video id="camVideo" muted playsinline preload="metadata" loop></video>
         <canvas id="camOverlay" role="img" aria-label="现场画面：暂无"></canvas>
         <div class="cam-badge" id="camBadge">—</div>
-        <div class="cam-wm" id="camWm">演示数据 · 非取证</div>
+        <div class="cam-wm" id="camWm">暂无画面</div>
+        <button id="camBigExit" type="button" class="cam-big-exit" aria-label="退出放大">✕ 退出放大</button>
       </div>
       <div class="cam-ctrl">
         <button id="camPlay" type="button" class="link-btn" aria-label="播放或暂停画面">播放</button>
         <button id="camRetry" type="button" class="link-btn" aria-label="重试画面">重试</button>
+        <button id="camBigBtn" type="button" class="link-btn" aria-pressed="false" aria-label="放大查看视频">放大</button>
         <span id="camTime" class="muted">00:00 / 00:00</span>
       </div>
       <div id="camMsg" class="cam-msg" role="note"></div>
@@ -321,15 +333,14 @@
     <section class="panel" aria-label="实时指标">
       <div class="panel-head"><h2>实时指标</h2><span id="lmSrc" class="muted">—</span></div>
       <div class="lm-grid">
-        <div class="lm-item"><span>人数</span><b id="lmPersons">—</b></div>
+        <div class="lm-item"><span>人数</span><b id="lmPersonsCount">—</b></div>
         <div class="lm-item"><span>倒地</span><b id="lmFall">—</b></div>
         <div class="lm-item"><span>靠近门</span><b id="lmDoor">—</b></div>
         <div class="lm-item"><span>停留</span><b id="lmDwell">—</b></div>
         <div class="lm-item"><span>门区</span><b id="lmDoorState">—</b></div>
         <div class="lm-item"><span>画面</span><b id="lmState">—</b></div>
       </div>
-      <div id="lmPersons" class="lm-persons" hidden></div>
-      <div id="lmHint" class="up-hint">切到「实时画面」后按每秒刷新；演示/上传视频按当前帧给出数值。</div>
+      <div id="lmHint" class="up-hint">切到「实时画面」后按每秒刷新；上传视频按当前帧给出数值。</div>
     </section>
   </div>
 </div>
@@ -401,7 +412,7 @@
   <span class="legend"><span aria-hidden="true" style="color:var(--u1)">▲</span>1 关注</span>
   <span class="legend"><span aria-hidden="true" style="color:var(--u2)">◆</span>2 告警</span>
   <span class="legend"><span aria-hidden="true" style="color:var(--u3)">✚</span>3 紧急</span>
-  <span>每 2 秒轮询 · 同设备同紧急度 30 秒内去重 · 断网自动降级 sqlite + memory</span>
+  <span>每 2 秒轮询 · 同一事件活动告警只留一条（30 秒防抖）· 断网自动降级 sqlite + memory</span>
 </footer>
 
 <div id="live" class="sr-only" aria-live="polite" role="status"></div>
@@ -428,7 +439,8 @@ const API = {
   alerts: (status) => "/api/v1/alerts?status=" + status + "&limit=50",
   stats: () => "/api/v1/stats",
   devices: () => "/api/v1/devices",
-  ack: (id) => "/api/v1/alerts/" + id + "/ack"
+  ack: (id) => "/api/v1/alerts/" + id + "/ack",
+  clearAlerts: () => "/api/v1/alerts?status=all"
 };
 const TIMEOUT_MS = 3000;
 const POLL_OK_MS = 2000;
@@ -460,8 +472,7 @@ function lmSet(id, text, cls) {
 
 function lmUpdateLive(d) {
   lmSet("lmSrc", "实时摄像头");
-  lmUpdatePersons(null);
-  lmSet("lmPersons", d.person_count == null ? "—" : d.person_count);
+  lmSet("lmPersonsCount", d.person_count == null ? "—" : d.person_count);
   const fp = Math.round((d.fall_prob || 0) * 100);
   lmSet("lmFall", d.fall ? ("是 " + fp + "%") : ("否 " + fp + "%"), d.fall ? "hot" : "");
   const doorKnown = d.door_roi && d.door_roi !== "unidentified";
@@ -481,7 +492,7 @@ function lmUpdateVision(v, label) {
   // 视频里的人数同样锁存：同一段视频内只增不减（“确定了就不要变”）
   if (raw != null && (lmVideoCount == null || raw > lmVideoCount)) lmVideoCount = raw;
   lmSet("lmSrc", label || "视频回放");
-  lmSet("lmPersons", lmVideoCount == null ? "—" : lmVideoCount);
+  lmSet("lmPersonsCount", lmVideoCount == null ? "—" : lmVideoCount);
   const fp = v && v.fall_prob != null ? Math.round(v.fall_prob * 100) : null;
   lmSet("lmFall", fp == null ? "—" : ((fp >= 70 ? "是 " : "否 ") + fp + "%"), fp != null && fp >= 70 ? "hot" : "");
   const dp = v && v.door_approach != null ? Math.round(v.door_approach * 100) : null;
@@ -491,57 +502,11 @@ function lmUpdateVision(v, label) {
   lmSet("lmState", "回放");
 }
 
-function lmUpdatePersons(frame) {
-  const box = $("lmPersons");
-  if (!box) return;
-  const people = (frame && frame.persons) || [];
-  const W = camSource ? Number(camSource.width) : 0;
-  const H = camSource ? Number(camSource.height) : 0;
-  clearChildren(box);
-  if (!people.length) { box.hidden = true; return; }
-  box.hidden = false;
-  people.forEach((person, index) => {
-    const b = (person && person.bbox) || [0, 0, 0, 0];
-    const cx = (Number(b[0]) + Number(b[2])) / 2;
-    const cy = (Number(b[1]) + Number(b[3])) / 2;
-    let zone = "画面";
-    if (W > 0 && H > 0) {
-      const xPart = cx < W / 3 ? "左侧" : (cx < W * 2 / 3 ? "中间" : "右侧");
-      const yPart = cy < H / 3 ? "上部" : (cy < H * 2 / 3 ? "中部" : "下部");
-      zone = xPart + "·" + yPart;
-    }
-    // 单人时用帧级 fall_prob（含 3 秒时序），多人时用各自的关键点几何
-    const frameFall = frame && frame.vision && frame.vision.fall_prob != null
-      ? Number(frame.vision.fall_prob) : NaN;
-    const fallClue = (people.length === 1 && Number.isFinite(frameFall))
-      ? frameFall : Number(person && person.fall);
-    const doorClue = Number(person && person.door);
-    const kp = (person && person.keypoints) || [];
-    const mid = (a, c) => (kp[a] && kp[c] && kp[a][2] > 0.3 && kp[c][2] > 0.3)
-      ? [(kp[a][0] + kp[c][0]) / 2, (kp[a][1] + kp[c][1]) / 2] : null;
-    const shoulder = mid(5, 6), hip = mid(11, 12);
-    let posture = "";
-    if (Number.isFinite(fallClue)) {
-      posture = fallClue >= 0.5 ? " · 疑似倒地" : " · 站立";
-    } else if (shoulder && hip) {
-      const angle = Math.abs(Math.atan2(hip[0] - shoulder[0], hip[1] - shoulder[1]) * 180 / Math.PI);
-      posture = angle >= 65 ? " · 疑似倒地" : " · 站立";
-    }
-    const nearDoor = Number.isFinite(doorClue) && person.door !== undefined && doorClue >= 0
-      ? " · 靠门 " + Math.round(doorClue * 100) + "%" : "";
-    const row = document.createElement("div");
-    row.className = "lm-person";
-    row.textContent = "第 " + (index + 1) + " 人 · " + zone + posture + nearDoor;
-    box.appendChild(row);
-  });
-}
-
 function lmClear(label) {
   lmSet("lmSrc", label || "—");
   for (const id of ["lmFall", "lmDoor", "lmDwell", "lmDoorState", "lmState"]) {
     lmSet(id, "—");
   }
-  lmUpdatePersons(null);
 }
 
 function fmtClock(ms) {
@@ -844,6 +809,61 @@ async function doAck(btn) {
   }
 }
 
+const clearAlertsBtn = $("clearAlerts");
+let clearAlertsTimer = 0;
+
+function resetClearAlerts() {
+  clearTimeout(clearAlertsTimer);
+  clearAlertsTimer = 0;
+  clearAlertsBtn.dataset.confirm = "";
+  clearAlertsBtn.disabled = false;
+  clearAlertsBtn.classList.remove("confirming");
+  clearAlertsBtn.textContent = "一键删除";
+}
+
+function onClearAlertsClick() {
+  if (clearAlertsBtn.dataset.confirm !== "1") {
+    clearAlertsBtn.dataset.confirm = "1";
+    clearAlertsBtn.classList.add("confirming");
+    clearAlertsBtn.textContent = "⚠ 再点一次确认";
+    clearAlertsTimer = setTimeout(resetClearAlerts, 4000);
+    return;
+  }
+  resetClearAlerts();
+  doClearAlerts();
+}
+
+async function doClearAlerts() {
+  clearAlertsBtn.disabled = true;
+  clearAlertsBtn.textContent = "删除中…";
+  try {
+    const resp = await fetch(API.clearAlerts(), {
+      method: "DELETE",
+      headers: { Accept: "application/json" }
+    });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    const n = Number(data.deleted) || 0;
+    // 删完立即清场：不必等下一次 2 s 轮询，避免旧卡片残留
+    for (const node of nodesById.values()) node.remove();
+    nodesById.clear();
+    lastIds.clear();
+    alertCache.clear();
+    clearListEmpty();
+    ensureListEmpty(currentStatus === "active"
+      ? "当前无活动告警 · 系统运行正常"
+      : "暂无已处置告警");
+    toText($("listMeta"), "0 条");
+    $("live").textContent = n > 0 ? "已删除 " + n + " 条告警" : "没有可删除的告警";
+    await refreshNow();
+  } catch (err) {
+    $("live").textContent = "删除失败，请稍后重试";
+  } finally {
+    resetClearAlerts();
+  }
+}
+clearAlertsBtn.addEventListener("click", onClearAlertsClick);
+
 async function getJson(url) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
@@ -966,6 +986,11 @@ let camMode = "", camManual = false, camDrawAt = 0, camDrawnTime = -1, camDrawnS
 let camErrCode = "", camErrAt = 0, camErrCount = 0, camHitTimer = 0;
 
 function camText(el, value) { el.textContent = String(value); }
+// 画面水印：上传件标「用户上传」，其余（历史 demo 源）保留演示水印，无源时提示暂无画面
+function camWmText() {
+  if (!camSource) return "暂无画面";
+  return camSource.demo === false ? "用户上传 · 非取证" : "演示数据 · 非取证";
+}
 function camEnc() { return encodeURIComponent(camSource ? camSource.source_id : ""); }
 function camStep() { return Math.max(1, Math.round(1000 / (camSource ? camSource.fps : 25))); }
 function camDur() {
@@ -1045,6 +1070,117 @@ function camBadgeText(frame) {
   return (camInfo.location || "—") + " · " + (people == null ? "—" : people + " 人") + " · " + ev +
     " · 置信 " + conf + " · 倒地 " + fall + " · 靠近门 " + door;
 }
+function camPrevPerson(frame, index) {
+  for (let d = 1; d <= 4; d += 1) {
+    const row = camKpts.get(frame.frame - d);
+    if (!row || !row.persons || !row.persons[index]) continue;
+    const dt = (Number(frame.ts) - Number(row.ts)) / 1000;
+    if (dt > 0) return { person: row.persons[index], dt: dt };
+  }
+  return null;
+}
+function camKneeAngles(kp) {
+  const ok = (i) => kp[i] && kp[i][2] >= 0.3;
+  const out = [];
+  const sides = [[11, 13, 15], [12, 14, 16]];
+  for (let s = 0; s < sides.length; s += 1) {
+    const h = sides[s][0], k = sides[s][1], a = sides[s][2];
+    if (!ok(h) || !ok(k) || !ok(a)) continue;
+    const v1x = kp[h][0] - kp[k][0], v1y = kp[h][1] - kp[k][1];
+    const v2x = kp[a][0] - kp[k][0], v2y = kp[a][1] - kp[k][1];
+    const n1 = Math.hypot(v1x, v1y), n2 = Math.hypot(v2x, v2y);
+    if (n1 < 1e-3 || n2 < 1e-3) continue;
+    const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (n1 * n2)));
+    out.push(Math.acos(cos) * 180 / Math.PI);
+  }
+  return out;
+}
+// 逐帧判“这个人在做什么”，标签画在人物头顶
+function camPersonAction(person, prev, frame, count, index) {
+  const kp = (person && person.keypoints) || [];
+  const ok = (i) => kp[i] && kp[i][2] >= 0.3;
+  const mid = (a, b) => (ok(a) && ok(b))
+    ? [(kp[a][0] + kp[b][0]) / 2, (kp[a][1] + kp[b][1]) / 2] : null;
+  const sh = mid(5, 6), hip = mid(11, 12);
+  const face = [0, 1, 2, 3, 4].filter(ok);
+  let head = null;
+  if (face.length) {
+    let hx = 0, hy = 0;
+    for (let i = 0; i < face.length; i += 1) { hx += kp[face[i]][0]; hy += kp[face[i]][1]; }
+    head = [hx / face.length, hy / face.length];
+  }
+  const b = (person && person.bbox) || [0, 0, 0, 0];
+  const bodyLen = Math.max(1, Number(b[3]) - Number(b[1]));
+  let angle = null;
+  if (sh && hip) {
+    angle = Math.atan2(Math.abs(sh[0] - hip[0]), Math.abs(sh[1] - hip[1])) * 180 / Math.PI;
+  }
+  const headBelow = !!(head && hip && head[1] > hip[1] + 0.02 * bodyLen);
+  const frameFall = frame && frame.vision ? Number(frame.vision.fall_prob) : NaN;
+  // 单人用帧级倒地概率（含 3 秒时序，不抖）；多人用各自关键点几何
+  const fall = (count === 1 && Number.isFinite(frameFall)) ? frameFall : 0;
+  if (fall >= 0.7 || headBelow || (angle != null && angle >= 60)) {
+    return { text: "疑似倒地", tone: 3 };
+  }
+  // 门口原地重复同一个动作（按按钮/推门/敲门）：后端与告警同源算好的标记
+  if (frame && frame.stuck && (index == null || index === 0)) {
+    return { text: "卡住", tone: 3 };
+  }
+  const knees = camKneeAngles(kp);
+  // 两条腿都弯才算蹲下；单腿弯曲是走路摆腿，不能误判
+  if (knees.length && knees.every((a) => a < 150)) return { text: "蹲下", tone: 2 };
+  if (prev && prev.person && prev.dt >= 0.02 && prev.dt <= 0.5) {
+    const pb = prev.person.bbox || [0, 0, 0, 0];
+    const dx = ((Number(b[0]) + Number(b[2])) - (Number(pb[0]) + Number(pb[2]))) / 2;
+    const dy = ((Number(b[1]) + Number(b[3])) - (Number(pb[1]) + Number(pb[3]))) / 2;
+    const speed = Math.hypot(dx, dy) / bodyLen / prev.dt;
+    if (speed > 0.45) return { text: "走动", tone: 1 };
+  }
+  if (Number(person && person.door) >= 0.85) return { text: "贴近门", tone: 2 };
+  return { text: "站立", tone: 0 };
+}
+function camRoundRect(ctx, x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+function camDrawAction(ctx, person, act, index, count, map, w, h) {
+  const b = (person && person.bbox) || [0, 0, 0, 0];
+  const fs = Math.max(12, Math.min(19, h * 0.022));
+  ctx.font = "600 " + fs.toFixed(1) + "px system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif";
+  const label = (count > 1 ? (index + 1) + " · " : "") + act.text;
+  const tw = ctx.measureText(label).width;
+  const padX = fs * 0.55, padY = fs * 0.3;
+  const bw = Math.min(w - 8, tw + padX * 2);
+  const bh = fs + padY * 2;
+  const bx = map.offX + Number(b[0]) * map.sx;
+  const by = map.offY + Number(b[1]) * map.sy;
+  const boxW = (Number(b[2]) - Number(b[0])) * map.sx;
+  const boxH = (Number(b[3]) - Number(b[1])) * map.sy;
+  // 标签贴在人物身上（上半身/胸口），不再飘到头顶上方的空白处
+  let x = bx + boxW / 2 - bw / 2;
+  let y = by + boxH * 0.18;
+  y = Math.max(by + 2, Math.min(y, by + boxH - bh - 2));
+  y = Math.max(4, Math.min(h - bh - 4, y));
+  x = Math.max(4, Math.min(w - bw - 4, x));
+  const bg = act.tone >= 3 ? "rgba(214, 58, 58, .94)"
+    : (act.tone === 2 ? "rgba(208, 122, 28, .94)"
+      : (act.tone === 1 ? "rgba(44, 116, 205, .92)" : "rgba(18, 28, 40, .84)"));
+  ctx.fillStyle = bg;
+  camRoundRect(ctx, x, y, bw, bh, 7);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, .4)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x + padX, y + bh / 2 + 0.5);
+}
 function camDraw() {
   window.requestAnimationFrame(camDraw);
   if (!CAM_ON || !camSource || document.hidden) return;
@@ -1071,11 +1207,11 @@ function camDraw() {
   if (!frame) return;
   const map = camMap(w, h);
   const color = camColor(camInfo.urgency);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = color;
   for (let i = 0; i < frame.persons.length; i += 1) {
     const person = frame.persons[i];
     const b = person.bbox || [0, 0, 0, 0];
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = color;
     ctx.strokeRect(map.offX + b[0] * map.sx, map.offY + b[1] * map.sy,
       (b[2] - b[0]) * map.sx, (b[3] - b[1]) * map.sy);
     ctx.beginPath();
@@ -1086,6 +1222,8 @@ function camDraw() {
       ctx.lineTo(map.offX + c[0] * map.sx, map.offY + c[1] * map.sy);
     }
     ctx.stroke();
+    const act = camPersonAction(person, camPrevPerson(frame, i), frame, frame.persons.length, i);
+    camDrawAction(ctx, person, act, i, frame.persons.length, map, w, h);
   }
 }
 async function camFetchKpts() {
@@ -1155,11 +1293,38 @@ async function camJump(item) {
   camHit();
   camText(camMsgEl, clamped ? "该告警时刻不在当前画面范围内" : "已定位 " + (item.location || "位置未知") + " 的画面");
 }
+function camUploadForAlert(item) {
+  const ts = Number(item.ts) || 0;
+  const dev = item.device_id || "";
+  const same = camSources.filter((s) => !dev || s.device_id === dev);
+  const inWindow = same.filter(
+    (s) => ts >= Number(s.anchor_ts_ms) &&
+      ts <= Number(s.anchor_ts_ms) + Number(s.duration_ms)
+  );
+  if (inWindow.length) return inWindow[inWindow.length - 1];
+  return same.length === 1 ? same[0] : null;
+}
 function camSelectAlert(item) {
   if (!CAM_ON || !item) return;
   const conf = typeof item.confidence === "number" ? item.confidence : null;
   camInfo = { location: item.location || "位置未知", eventType: item.event_type || "",
     confidence: conf, urgency: item.urgency || 0, alertId: item.id };
+  // 实时告警：检测来自监控接口，点开直接切到监控实时画面
+  if (rtInfo && item.device_id && item.device_id === rtInfo.device_id && rtAvail()) {
+    rtSetMode("live", true);
+    camText(camMsgEl, "实时告警 · 已切到监控画面");
+    return;
+  }
+  // 上传告警：按「设备 + 告警时刻落在视频时间窗」定位到对应上传视频
+  const upload = camUploadForAlert(item);
+  if (upload) {
+    if (RT_ON) rtSetMode("demo", true);
+    if (!camSource || camSource.source_id !== upload.source_id) {
+      camSwitch(upload.source_id, true);
+    }
+    camJump(item);
+    return;
+  }
   const matches = camSources.filter((s) => s.event_type === item.event_type);
   if (matches.length === 1) {
     if (camManual && camSource && camSource.source_id !== matches[0].source_id) {
@@ -1183,6 +1348,8 @@ function camLoadSource(sid) {
   camLastTime = -1;
   camAdvanceAt = 0;
   camSetState("LOADING", "加载中…");
+  const wm = $("camWm");
+  if (wm) camText(wm, camWmText());
   camVideo.src = "/api/v1/camera/video?source_id=" + encodeURIComponent(sid);
   camVideo.load();
   const started = camVideo.play();
@@ -1201,6 +1368,12 @@ function camSwitch(sid, auto) {
     camManual = true;
     sessionStorage.setItem("camSource", sid);
     camSel.value = sid;
+  }
+  if (RT_ON) {
+    // 实时画面优先：自动选源只登记；手动选源则退出实时、直接看回放
+    if (auto) return;
+    rtLeave();
+    return;
   }
   camLoadSource(sid);
   camText(camMsgEl, "");
@@ -1253,8 +1426,7 @@ function camLoop() {
     camText(camTimeEl, camClock(camVideo.currentTime) + " / " + camClock(camDur()));
     const curFrame = camCurFrame();
     camText(camBadge, camBadgeText(curFrame));
-    lmUpdateVision(curFrame && curFrame.vision, camInfo.eventType ? "演示/上传回放" : "画面回放");
-    lmUpdatePersons(curFrame);
+    lmUpdateVision(curFrame && curFrame.vision, camInfo.eventType ? "上传回放" : "画面回放");
   }
   if (camState === "PLAYING" && now - camKptsAt >= CAM_KPTS_MS) { camKptsAt = now; camFetchKpts(); }
   if (now - camSessionAt >= CAM_SESSION_POLL_MS) { camSessionAt = now; camHeartbeat(); }
@@ -1302,11 +1474,11 @@ async function camInit() {
   if (!CAM_ON) { camPanel.hidden = true; camSetState("IDLE", "画面已关闭"); return; }
   let data = null;
   try { data = await camJson("/api/v1/camera/sources"); } catch (err) { camFail(err); return; }
-  camSources = data.items || [];
+  // 只留上传的真实视频源：demo 源不再出现在下拉、也不会自动播放
+  camSources = (data.items || []).filter((s) => s.demo === false);
   if (!camSources.length) {
-    camPanel.hidden = true;
-    camSetState("IDLE", "无可用画面源");
-    camText(camMsgEl, "未接入真实摄像头，告警区照常");
+    camSetState("IDLE", "暂无上传画面");
+    camText(camMsgEl, "上传真实视频后可在此回放");
     return;
   }
   camFillSelect();
@@ -1333,8 +1505,34 @@ camVideo.addEventListener("playing", () => {
   if (camState !== "STALLED") camSetState("PLAYING", "播放中");
 });
 camVideo.addEventListener("error", camRetryLater);
+camVideo.addEventListener("seeked", () => {
+  // 暂停/拖动进度后也把当前帧的关键点拉回来，人物动作标签才能跟着人走
+  camKptsAt = 0;
+  if (!RT_ON && camSource) camFetchKpts();
+});
 camVideo.addEventListener("pause", () => {
   if (!document.hidden && camState === "PLAYING") camSetState("PAUSED", "已暂停");
+});
+// === 放大查看（上传视频/回放全屏）===
+const camBigBtn = $("camBigBtn"), camBigExit = $("camBigExit");
+let camBig = false;
+function camSetBig(on) {
+  camBig = !!on;
+  camPanel.hidden = false;
+  camPanel.classList.toggle("cam-big", camBig);
+  document.documentElement.classList.toggle("cam-big-lock", camBig);
+  document.body.classList.toggle("cam-big-lock", camBig);
+  camBigBtn.textContent = camBig ? "收起" : "放大";
+  camBigBtn.setAttribute("aria-pressed", camBig ? "true" : "false");
+  camBigBtn.setAttribute("aria-label", camBig ? "退出放大查看" : "放大查看视频");
+  camDrawnTime = -1;
+  camDrawnStamp = -1;
+}
+if (camBigBtn) camBigBtn.addEventListener("click", () => camSetBig(!camBig));
+if (camBigExit) camBigExit.addEventListener("click", () => camSetBig(false));
+camVideo.addEventListener("dblclick", () => camSetBig(!camBig));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && camBig) camSetBig(false);
 });
 if (CAM_ON) {
   camInit();
@@ -1343,7 +1541,7 @@ if (CAM_ON) {
 }
 // === RT-实时摄像头（L0）===
 let RT_ON = false, rtTimer = 0, rtFail = 0, rtInfo = null;
-let rtUserMode = "demo", rtRefreshAt = 0;
+let rtUserMode = "live", rtRefreshAt = 0;
 let rtDoorCal = false, rtDoorPts = [], rtHintShown = false;
 const camWmEl = $("camWm"), camModeBtn = $("camModeBtn"), doorBtn = $("doorBtn");
 
@@ -1506,9 +1704,9 @@ function rtAvail() {
 function rtUpdateButton() {
   if (!camModeBtn) return;
   const live = RT_ON;
-  camModeBtn.textContent = live ? "实时画面" : "演示画面";
+  camModeBtn.textContent = live ? "实时画面" : "回放画面";
   camModeBtn.setAttribute("aria-pressed", live ? "true" : "false");
-  camModeBtn.setAttribute("aria-label", "切换实时摄像头与演示画面，当前：" + (live ? "实时画面" : "演示画面"));
+  camModeBtn.setAttribute("aria-label", "切换实时摄像头与上传回放，当前：" + (live ? "实时画面" : "回放画面"));
   camModeBtn.classList.toggle("mode-live", live);
 }
 
@@ -1530,10 +1728,15 @@ function rtLeave() {
   clearTimeout(rtTimer);
   camVideo.style.display = "";
   camPanel.dataset.live = "0";
-  camText(camWmEl, "演示数据 · 非取证");
+  if (!camSource && camSources.length) {
+    camSource = camSources[0];
+    camSel.value = camSource.source_id;
+  }
+  camText(camWmEl, camWmText());
   rtUpdateButton();
   rtUpdateDoorBtn();
   if (camSource) camLoadSource(camSource.source_id);
+  else { camSetState("IDLE", "暂无上传画面"); camText(camMsgEl, "上传真实视频后可在此回放"); }
 }
 
 function rtSetMode(mode, silent) {
@@ -1542,7 +1745,7 @@ function rtSetMode(mode, silent) {
     if (!rtAvail()) {
       rtUserMode = "demo";
       try { sessionStorage.setItem("camSourceMode", "demo"); } catch (e) {}
-      if (!silent) camText(camMsgEl, "实时摄像头不可用 · 保持演示画面");
+      if (!silent) camText(camMsgEl, "实时摄像头不可用 · 显示上传回放");
       if (RT_ON) rtLeave();
       rtUpdateButton();
       return;
@@ -1570,14 +1773,14 @@ function rtRefresh() {
     .then((d) => {
       rtInfo = d;
       const avail = rtAvail();
-      // 显式选择优先：演示模式不因实时可用而自动进入
+      // 显式选择优先：回放模式不因实时可用而自动进入
       if (rtUserMode === "live") {
         if (avail && !RT_ON) rtEnter(d);
         else if (!avail && RT_ON) {
           rtLeave();
           rtUserMode = "demo";
           try { sessionStorage.setItem("camSourceMode", "demo"); } catch (e) {}
-          camText(camMsgEl, "实时摄像头不可用 · 已切回演示");
+          camText(camMsgEl, "实时摄像头不可用 · 已切回回放");
         }
       }
       if (RT_ON) {
@@ -1627,6 +1830,7 @@ const UP_STAGE = { queued: "排队中", probe: "探测中", extract: "抽帧中"
   judge: "判定中", report: "生成报告中", done: "完成", failed: "失败" };
 const UP_ITEM_STATE = { received: "已接收", queued: "排队中", running: "处理中", extracted: "已抽帧",
   judged: "已判定", reported: "已生成报告", done: "完成", failed: "失败" };
+const UP_VERDICT = { normal: "正常", trapped: "困人", faint: "有人倒地", pry: "扒门", estop: "急停" };
 const UP_ERR = {
   UP_BAD_REQUEST: { http: 400, msg: "上传参数有误", action: "请检查填写内容后重试" },
   UP_BAD_DEVICE_ID: { http: 400, msg: "设备编号格式不对（例：ELEV-3F-001）", action: "修改设备编号后重试" },
@@ -1924,19 +2128,20 @@ function upFinishTask(t) {
     upProcPct = 100;
     upSetProc(100, "处理完成");
     const produced = (t.alerts && t.alerts.produced) || 0;
+    const openUpload = function () { upFocusUpload(t.upload_id, t.source_id, true); };
     setUpState("SUCCESS", "处理完成");
     if (produced > 0) {
       upShowResult({ kind: "ok", title: "处理完成，产生 " + produced + " 条告警",
-        lines: ["可查看告警列表或现场画面。"].concat(notes),
-        actions: [{ label: "查看告警", fn: upViewAlerts }, { label: "查看画面", fn: upViewCamera }] });
+        lines: ["判定结果已同步到现场画面，可回看动作。"].concat(notes),
+        actions: [{ label: "查看告警", fn: upViewAlerts }, { label: "查看画面", fn: openUpload }] });
       upAnnounce("处理完成，产生 " + produced + " 条告警");
     } else {
       upShowResult({ kind: "ok", title: "处理完成，未产生告警",
         lines: ["原因：未达滞留、门区或人数阈值，属正常结果。"].concat(notes),
-        actions: [{ label: "查看画面", fn: upViewCamera }] });
+        actions: [{ label: "查看画面", fn: openUpload }] });
       upAnnounce("处理完成，未产生告警");
     }
-    upAfterDone();
+    upAfterDone(t);
   } else {
     const code = t.error && t.error.code ? t.error.code : "UP_INTERNAL";
     const raw = t.error && t.error.message ? t.error.message : "";
@@ -1966,10 +2171,15 @@ function upViewCamera() {
   const p = $("camPanel");
   if (p) { p.hidden = false; if (p.scrollIntoView) p.scrollIntoView({ behavior: "smooth", block: "start" }); }
 }
+let upRefreshSeq = 0;
 async function upRefreshSources() {
+  const seq = ++upRefreshSeq;
   let data = null;
-  try { data = await camJson("/api/v1/camera/sources"); } catch (e) { return; }
-  camSources = data.items || [];
+  try { data = await camJson("/api/v1/camera/sources"); } catch (e) { return camSources; }
+  // 与 camInit 一致：上传后只刷新真实视频源，不带回 demo 源
+  const list = (data.items || []).filter((s) => s.demo === false);
+  if (seq !== upRefreshSeq) return list;  // 并发刷新时只让最后一次重绘，避免下拉重复
+  camSources = list;
   while (camSel.firstChild) camSel.removeChild(camSel.firstChild);
   const auto = document.createElement("option");
   auto.value = "auto";
@@ -1977,23 +2187,61 @@ async function upRefreshSources() {
   camSel.appendChild(auto);
   camFillSelect();
   if (camSource) camSel.value = camSource.source_id;
+  return list;
 }
 function upSyncWatermark() {
   const wm = $("camWm");
   if (!wm) return;
-  const isUpload = camSource && camSource.demo === false;
-  wm.textContent = isUpload ? "用户上传 · 非取证" : "演示数据 · 非取证";
+  wm.textContent = camWmText();
 }
 function upSyncEntry() {
   if (!upEntryBtn) return;
   if (connState === "offline") { upEntryBtn.disabled = true; upEntryBtn.title = "连接断开，暂不可上传"; }
   else { upEntryBtn.disabled = false; upEntryBtn.title = ""; }
 }
-function upAfterDone() {
+function upAfterDone(task) {
   try { refreshNow(); } catch (e) {}
   try { upRefreshSources(); } catch (e) {}
   try { upSyncWatermark(); } catch (e) {}
   try { loadUploadItems(); } catch (e) {}
+  if (task && task.upload_id) upFocusUpload(task.upload_id, task.source_id, false);
+}
+function upVerdictText(v) { return UP_VERDICT[v] || (v ? String(v) : "正常"); }
+// 上传完成后把现场画面切到这条视频：判定结果跟着来源走
+async function upFocusUpload(uploadId, sourceId, scroll) {
+  if (!uploadId && !sourceId) return;
+  let verdict = "";
+  let alerts = 0;
+  if (uploadId) {
+    try {
+      const r = await fetch("/api/v1/upload/items/" + encodeURIComponent(uploadId),
+        { headers: { Accept: "application/json" } });
+      if (r.ok) {
+        const d = await r.json();
+        if (!sourceId && d.item) sourceId = d.item.source_id || "";
+        if (d.manifest) {
+          verdict = d.manifest.final_event_type || "";
+          alerts = (d.manifest.reported_alert_ids || []).length;
+        }
+      }
+    } catch (e) {}
+  }
+  if (!sourceId) return;
+  // 等源列表刷新登记这条上传视频（最多约 2 秒），中途主动补一次刷新
+  for (let i = 0; i < 8 && !camSources.some((s) => s.source_id === sourceId); i++) {
+    if (i === 2) { try { await upRefreshSources(); } catch (e) {} }
+    if (camSources.some((s) => s.source_id === sourceId)) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  if (!camSources.some((s) => s.source_id === sourceId)) return;
+  if (RT_ON) rtSetMode("demo", true);
+  if (!camSource || camSource.source_id !== sourceId) camSwitch(sourceId, true);
+  const p = $("camPanel");
+  if (p) {
+    p.hidden = false;
+    if (scroll && p.scrollIntoView) p.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  camText(camMsgEl, "判定：" + upVerdictText(verdict) + " · 告警 " + alerts + " 条");
 }
 
 async function loadUploadItems() {

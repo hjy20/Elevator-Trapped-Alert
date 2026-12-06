@@ -65,6 +65,20 @@ class EdgeDetectorTest(unittest.TestCase):
         self.assertFalse(edge.update(False))    # 回落
         self.assertTrue(edge.update(True))      # 再次困人：可再报
 
+    def test_hold_suppresses_flicker_rearm(self):
+        edge = rt.EdgeDetector(hold_ms=10000)
+        self.assertTrue(edge.update(True, 0))
+        self.assertFalse(edge.update(True, 1000))
+        # 回落 3 秒又回来：同一事件，不再上报
+        self.assertFalse(edge.update(False, 2000))
+        self.assertFalse(edge.update(True, 5000))
+        # 回落满 10 秒后才算事件结束，下一次假→真可再报
+        self.assertFalse(edge.update(False, 6000))
+        self.assertFalse(edge.update(True, 15000))
+        self.assertFalse(edge.update(False, 16000))
+        self.assertFalse(edge.update(False, 26500))
+        self.assertTrue(edge.update(True, 27000))
+
 
 class MjpegTest(unittest.TestCase):
     def test_chunk_boundary_and_body(self):

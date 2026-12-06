@@ -150,6 +150,46 @@ def ack_alert(alert_id: int) -> bool:
         conn.close()
 
 
+def delete_alerts(status: str = "all") -> int:
+    """一键删除告警：status=all 清空全部（活动 + 已处置），active/acked 只删对应状态。
+
+    返回实际删除行数；表为空时返回 0（幂等，不报错）。
+    """
+    conn = _conn()
+    try:
+        cur = conn.cursor()
+        if status == "all":
+            cur.execute("DELETE FROM alerts")
+        else:
+            cur.execute("DELETE FROM alerts WHERE status=%s", (status,))
+        affected = int(cur.rowcount or 0)
+        cur.close()
+        return affected
+    finally:
+        conn.close()
+
+
+def has_active_alert(
+    device_id: str, event_type: str, urgency: int, location: str
+) -> bool:
+    """同一设备、同一事件、同一紧急度、同一楼层是否已有「活动」告警。"""
+    conn = _conn()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """SELECT 1 FROM alerts
+               WHERE status='active' AND device_id=%s AND event_type=%s
+                 AND urgency=%s AND location=%s
+               LIMIT 1""",
+            (str(device_id), str(event_type), int(urgency), str(location or "?")),
+        )
+        found = cur.fetchone() is not None
+        cur.close()
+        return found
+    finally:
+        conn.close()
+
+
 def upsert_device(device_id: str, ts: int, model_version: Optional[str] = None) -> None:
     conn = _conn()
     try:
@@ -219,6 +259,8 @@ __all__ = [
     "DDL_MYSQL",
     "MySQLError",
     "ack_alert",
+    "delete_alerts",
+    "has_active_alert",
     "init_db",
     "insert_alert",
     "list_alerts",

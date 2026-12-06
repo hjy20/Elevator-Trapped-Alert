@@ -27,6 +27,7 @@ from model.fuse import FusionRunner
 from common.schema import Decision, VisionOut
 
 from . import config
+from . import stuck as stuck_svc
 from .upload import (
     DECISIONS_NAME,
     SOURCE_NAME,
@@ -646,6 +647,20 @@ class UploadTaskManager:
             decorate_reason(item, record.feature_mode, record.roi_source)
             for item in decisions
         ]
+        # 门口重复动作（卡住）：与看板「卡住」标签同源，同样按困人上报
+        try:
+            stuck_flags = stuck_svc.detect_stuck_file(directory / "source_kpts.jsonl")
+            if stuck_flags and any(stuck_flags):
+                decisions = stuck_svc.mark_stuck(decisions, stuck_flags)
+                log.info(
+                    "upload_stuck upload=%s stuck_frames=%d",
+                    record.upload_id,
+                    sum(1 for flag in stuck_flags if flag),
+                )
+        except Exception:  # noqa: BLE001
+            log.warning(
+                "upload_stuck_detect_failed upload=%s", record.upload_id, exc_info=True
+            )
         write_decisions(directory / DECISIONS_NAME, decisions)
         updated = self._write_state(record, "judged", decisions=decisions)
         return updated, decisions
@@ -689,7 +704,12 @@ class UploadTaskManager:
                     decision.event_type,
                 )
 
-        final_event = str(decisions[-1].event_type) if decisions else "normal"
+        # 摘要取「最后一条已上报事件」：片尾已恢复时最后一帧是 normal，
+        # 但本片确实报过困人/倒地，清单不能写成 normal（会与告警数自相矛盾）。
+        if edges:
+            final_event = str(edges[-1][1].event_type)
+        else:
+            final_event = str(decisions[-1].event_type) if decisions else "normal"
         updated = dataclasses.replace(record, state="reported")
         write_manifest(
             manifest_path,

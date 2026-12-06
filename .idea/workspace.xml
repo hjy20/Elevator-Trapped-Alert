@@ -4,20 +4,19 @@
     <option name="autoReloadType" value="SELECTIVE" />
   </component>
   <component name="ChangeListManager">
-    <list default="true" id="c6d469a6-a333-482a-9297-75839ab6351d" name="Changes" comment="终版">
-      <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/README.md" beforeDir="false" afterPath="$PROJECT_DIR$/README.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/docs/spec/upload_video_tasks.md" beforeDir="false" afterPath="$PROJECT_DIR$/docs/spec/upload_video_tasks.md" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/service/camera.py" beforeDir="false" afterPath="$PROJECT_DIR$/service/camera.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/service/config.py" beforeDir="false" afterPath="$PROJECT_DIR$/service/config.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/service/main.py" beforeDir="false" afterPath="$PROJECT_DIR$/service/main.py" afterDir="false" />
-    </list>
+    <list default="true" id="c6d469a6-a333-482a-9297-75839ab6351d" name="Changes" comment="feat: 实时摄像头 / 门区标定 / 视频摔倒与逐人判断&#10;&#10;- 实时摄像头：门区两点标定、按距离的靠近门、人数锁存、困人阈值（人数&gt;=1 + 靠近门&gt;=0.6 + 停留）&#10;- 视频：cv2.dnn + yolo11n-pose.onnx 姿态档判倒地（U3 仅离线视频）、逐人关键点/位置/倒地/靠门侧车&#10;- 上传：默认删除同时移除清单（修复删不掉）、视频人数锁存&#10;- 看板：移除设备心跳/设备卡，新增实时指标面板与逐人列表&#10;- 测试 283 项全绿" />
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
     <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
     <option name="LAST_RESOLUTION" value="IGNORE" />
   </component>
   <component name="Git.Settings">
+    <option name="PUSH_TAGS">
+      <GitPushTagMode>
+        <option name="argument" value="--tags" />
+        <option name="title" value="All" />
+      </GitPushTagMode>
+    </option>
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
   </component>
   <component name="MarkdownSettingsMigration">
@@ -55,6 +54,7 @@
       <workItem from="1795360696249" duration="1976000" />
       <workItem from="1795449177067" duration="10880000" />
       <workItem from="1795588389163" duration="3054000" />
+      <workItem from="1796552799202" duration="258000" />
     </task>
     <task id="LOCAL-00001" summary="dataclass 落地并锁版本">
       <created>1794898508841</created>
@@ -98,7 +98,14 @@
       <option name="project" value="LOCAL" />
       <updated>1795590410505</updated>
     </task>
-    <option name="localTasksCounter" value="7" />
+    <task id="LOCAL-00007" summary="feat: 实时摄像头 / 门区标定 / 视频摔倒与逐人判断&#10;&#10;- 实时摄像头：门区两点标定、按距离的靠近门、人数锁存、困人阈值（人数&gt;=1 + 靠近门&gt;=0.6 + 停留）&#10;- 视频：cv2.dnn + yolo11n-pose.onnx 姿态档判倒地（U3 仅离线视频）、逐人关键点/位置/倒地/靠门侧车&#10;- 上传：默认删除同时移除清单（修复删不掉）、视频人数锁存&#10;- 看板：移除设备心跳/设备卡，新增实时指标面板与逐人列表&#10;- 测试 283 项全绿">
+      <created>1796552890170</created>
+      <option name="number" value="00007" />
+      <option name="presentableId" value="LOCAL-00007" />
+      <option name="project" value="LOCAL" />
+      <updated>1796552890170</updated>
+    </task>
+    <option name="localTasksCounter" value="8" />
     <servers />
   </component>
   <component name="TypeScriptGeneratedFilesManager">
@@ -119,6 +126,7 @@
     <MESSAGE value="修订DEC-03" />
     <MESSAGE value="dataclass 落地并锁版本" />
     <MESSAGE value="终版" />
-    <option name="LAST_COMMIT_MESSAGE" value="终版" />
+    <MESSAGE value="feat: 实时摄像头 / 门区标定 / 视频摔倒与逐人判断&#10;&#10;- 实时摄像头：门区两点标定、按距离的靠近门、人数锁存、困人阈值（人数&gt;=1 + 靠近门&gt;=0.6 + 停留）&#10;- 视频：cv2.dnn + yolo11n-pose.onnx 姿态档判倒地（U3 仅离线视频）、逐人关键点/位置/倒地/靠门侧车&#10;- 上传：默认删除同时移除清单（修复删不掉）、视频人数锁存&#10;- 看板：移除设备心跳/设备卡，新增实时指标面板与逐人列表&#10;- 测试 283 项全绿" />
+    <option name="LAST_COMMIT_MESSAGE" value="feat: 实时摄像头 / 门区标定 / 视频摔倒与逐人判断&#10;&#10;- 实时摄像头：门区两点标定、按距离的靠近门、人数锁存、困人阈值（人数&gt;=1 + 靠近门&gt;=0.6 + 停留）&#10;- 视频：cv2.dnn + yolo11n-pose.onnx 姿态档判倒地（U3 仅离线视频）、逐人关键点/位置/倒地/靠门侧车&#10;- 上传：默认删除同时移除清单（修复删不掉）、视频人数锁存&#10;- 看板：移除设备心跳/设备卡，新增实时指标面板与逐人列表&#10;- 测试 283 项全绿" />
   </component>
 </project>

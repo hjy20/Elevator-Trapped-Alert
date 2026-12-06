@@ -11,6 +11,7 @@
   POST /api/v1/edge/report
   GET  /api/v1/alerts?status=active
   POST /api/v1/alerts/{id}/ack
+  DELETE /api/v1/alerts?status=all      # 一键删除告警（看板使用）
 看板辅助接口：
   GET  /api/v1/stats
   GET  /api/v1/devices
@@ -167,6 +168,23 @@ def report(d: DecisionIn) -> Dict[str, Any]:
         )
         return {"ok": True, "alert": True, "dedup": True, "id": None}
 
+    # 同一事件仍有「活动告警」：不重复入库。
+    # 30s 窗口只挡抖动；这里挡的是「人一直被困、告警没人处置」的整段时间——
+    # 状态机逐帧输出、门区/人数在阈值附近来回，都不该把同一件事写成十几条。
+    if db.has_active_alert(
+        payload["device_id"],
+        payload["event_type"],
+        payload["urgency"],
+        payload["location"],
+    ):
+        log.info(
+            "同一事件活动告警已存在，跳过重复 device=%s event=%s urgency=%s",
+            payload["device_id"],
+            payload["event_type"],
+            payload["urgency"],
+        )
+        return {"ok": True, "alert": True, "dedup": True, "id": None}
+
     alert_id = db.insert_alert(payload)
     log.info(
         "入库 #%s device=%s urgency=%s location=%s people=%s event=%s",
@@ -214,6 +232,19 @@ def ack(alert_id: int) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"告警 {alert_id} 不存在或已处置")
     log.info("已确认处置 #%s", alert_id)
     return {"ok": True, "id": alert_id}
+
+
+@app.delete("/api/v1/alerts", summary="一键删除告警（默认含已处置）")
+def delete_alerts(status: str = Query("all", description="all | active | acked")) -> Dict[str, Any]:
+    """看板「一键删除」：默认清空全部告警（活动 + 已处置），也可只删某一状态。
+
+    幂等：没有可删的告警时返回 deleted=0，不报错。
+    """
+    if status not in ("all", "active", "acked"):
+        raise HTTPException(status_code=400, detail="status 仅支持 all | active | acked")
+    deleted = _db().delete_alerts(status)
+    log.info("一键删除告警 status=%s 共 %s 条", status, deleted)
+    return {"ok": True, "deleted": deleted, "status": status}
 
 
 @app.get("/api/v1/stats", summary="看板统计")
