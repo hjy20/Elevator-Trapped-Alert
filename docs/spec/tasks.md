@@ -1082,3 +1082,315 @@ diff results/metrics.csv results/_rerun/metrics.csv   # 期望无差异（浮点
 > **前端补充指针**：看板前端优化需求与任务见 `docs/spec/frontend.md`（`REQ-UI-001~031`、`T-UI-001~009`）；本附录既有 `T-B-*`、`T-INT-*`、`T-AC-*` 条目不作任何修改。
 
 > **现场画面任务指针**：摄像头视图需求与任务见 `docs/spec/camera.md`（`REQ-CAM-001~024`）与 `docs/spec/camera_tasks.md`（`T-CAM-001~008`、`CMD-CAM-01~26`）；本附录既有 `T-B-*`、`T-INT-*`、`T-AC-*`、`T-UI-*` 条目不作任何修改。
+
+> **前端上传页任务指针（2026-12-04 增量）**：上传视频视图的需求与验收见 `docs/spec/frontend.md` 第 9 章（`REQ-UI-032~056`、`CMD-UI-20~29`、`AMEND-FUI-01~04`），可执行任务见本文件 **附录 E**（`T-UI-010~016`）。本章为纯追加，`T-B-*`、`T-INT-*`、`T-AC-*`、`T-UI-001~009`、`T-CAM-*`、`T-UP-*` 条目一条不改、编号不复用。
+
+---
+
+## 附录 E · 前端上传页任务（T-UI-010~016，增量）｜2026-12-04
+
+> **上游依据**：`docs/spec/frontend.md` **第 9 章**（权威）：9.2 信息架构与状态机、9.3 表单字段、9.4 进度规格、9.5 十九条错误码映射、9.6 联动/清单/删除、9.7 `REQ-UI-032~056`、9.8 `T-UI-010~016`、9.9 `CMD-UI-20~29`。
+> **契约依据**：`docs/spec/upload_video.md` 3.1（`@dataclass(frozen=True)` 字段契约）、4.2.1~4.2.5（请求/响应/清单/删除/画面源）、4.3（**19** 类错误码）、4.4（降级矩阵）。
+> **本附录不含任何实现代码**；所有任务在编码阶段才落笔。
+> **编号规则**：任务 `T-UI-010~016`（续 `T-UI-001~009`，不复用）；任务内子项 `T-UI-01X-Sn`（仅文档内引用，不占编号段）；`- [ ]` 为原子勾选项，**层级最多两级**（任务 → 子项）。
+> **既有条目零改动声明**：本附录**不改动、不重排**第 0~12 章与附录 A~D 的任何一行；§0.1「目录边界不含 `dashboard/`」仍完整适用于 `T-B-*`，本附录是经 `frontend.md` §9 授权、与 B 侧并列的前端增量，不构成对 §0.1 的修改。
+
+### E.1 边界、复用与冲突说明
+
+| 既有资产 | 关系 | 判定与复用方式 |
+|---|---|---|
+| `service/main.py:310-354` 的 4 条上传路由 | **只消费，不实现** | `POST /api/v1/upload/video`、`GET .../tasks/{task_id}`、`GET .../items`、`DELETE .../items/{upload_id}` 已就绪；本组任务**不新增、不改写**任何 `/api/*` |
+| `T-UP-001~008`（后端上传） | **前置依赖（已完成）** | 前端只按 4.2 字段契约取值；后端若后续改字段，由 `T-UP-009 --strict` 先红，前端不背锅 |
+| `T-UP-009` 的 `ERROR_CODES`（19 条） | **复用口径** | 前端 `UP_ERR` 常量必须与 4.3 表**逐条等集**，不新增、不改名 |
+| `T-CAM-005`（前端画面面板） | **复用，不重建** | 复用 `#camVideo`、`#camBadge`、`.cam-wm`、`camSources`、`camSwitch()`、`camFillSelect()`；**禁止新增第二个 `<video>`**（既有断言「画面 `<video>` 恰 1 个」） |
+| `T-CAM-005` 对 `scripts/check_frontend.py` 的两常量改动 | **同体例续用** | 本组沿用「只放宽常量 + 追加断言、既有断言一条不删」的做法，**不新建第二套前端闸门脚本** |
+| `T-B-033` / `check_frontend.py --strict` | **同一回归闸门** | 实测基线 **29/29**（非文档所写 25：camera 期已加 4 条对比度断言）；本组收口要求 ≥31/31 |
+| `REQ-UI-001~031`（既有 31 条） | **必须继续满足** | 上传页打开/关闭不得破坏首屏五项、三重编码、2 s 轮询、断连兜底、二次确认 |
+| `T-UI-001~009`（看板优化） | **已完成基线** | 只在其产物上追加，不改其验收结论 |
+| `docs/spec/upload_video_tasks.md:22`「看板零改动」 | **已被上位文档覆盖** | 该行是 `T-UP-*` 立项时的边界；2026-12-04 的 `frontend.md` §9 把 `REQ-UP-026`（P2）提升为必须，**以第 9 章为准**，不回改 `upload_video_tasks.md`（见 E.14-②） |
+
+**本章新增硬约束（逐条写入验收）**：单文件 `dashboard/index.html`、零构建、无外部 CDN；不新增 Python 依赖；不改既有接口路径/字段；不占用 `/api/*` 静态资源；`/docs` 保持可用；`grep -c "FormData"` 恒为 0；raw body + `video/mp4` + `X-Upload-*` 头；上传轮询与看板 2 s 轮询**不共享任何调度变量**。
+
+### E.2 任务总览表
+
+> 「阻断主路径」= 该项未完成则「上传视频主流程不可演示」。
+
+| 编号 | 标题 | 优先级 | 依赖前置 | 交付物（可验收） | 验收命令（主） | 工作量 | 阻断主路径 |
+|---|---|---|---|---|---|---|---|
+| **T-UI-010** | 上传视图骨架与入口（顶栏按钮、四区容器、状态机容器、与 2 s 轮询隔离） | **P0** | 无（本组第一个开工） | `dashboard/index.html`（内联 CSS/DOM/JS 段）、`scripts/check_frontend.py`（追加 1~2 断言） | `python scripts/check_frontend.py --strict` + `grep -c 'id="uploadPanel"' dashboard/index.html` | 半天 | 🔴 阻断 |
+| **T-UI-011** | 表单与预校验（文件/设备号/录制时间/楼层/门区 + 中文提示 + 表单锁定） | **P0** | T-UI-010 | 表单区 DOM + `upValidate()`/`upFileMeta()`/`upStartMs` | `python scripts/check_frontend.py --strict` + `python -m unittest tests.test_upload_accept -v` | 一天 | 🔴 阻断 |
+| **T-UI-012** | 传输层（raw body、自定义头、传输进度、取消、错误本地化） | **P0** | T-UI-011 | 发送段 `upSend()` + `#upTrans*` 进度 | `grep -c "X-Upload-Device-Id\|X-Upload-Start-Ts-Ms" dashboard/index.html` + `grep -c "FormData" dashboard/index.html` | 半天 | 🔴 阻断 |
+| **T-UI-013** | 任务进度与错误映射（≥1 s 轮询、done/failed 收敛、19 码文案表） | **P0** | T-UI-012 | `upPoll()` + `UP_ERR` 常量 + `#upProc*` 进度 | `grep -c "upload/tasks/" dashboard/index.html` + `python -m unittest tests.test_upload_task -v` | 一天 | 🔴 阻断 |
+| **T-UI-014** | 上传清单与删除（配额、逐项字段、空态、二次确认、结果分型） | **P1**（承载 P0 需求，见 E.14-③） | T-UI-010（**可与 011~013 并行**） | `#upList` 清单区 + `loadUploadItems()` + 删除交互 | `grep -c "upload/items" dashboard/index.html` + `python -m unittest tests.test_upload_record -v` | 一天 | 否（并行支线） |
+| **T-UI-015** | 联动与隐私（告警刷新、画面源刷新、水印切换、姿态档位、历史时间、断连） | **P0** | T-UI-013 | 结果区 + `upRefreshSources()` + `#camWm` 角标来源 | `grep -c "用户上传 · 非取证" dashboard/index.html` + `grep -c "/api/v1/camera/sources" dashboard/index.html`（≥2） | 半天 | 🔴 阻断 |
+| **T-UI-016** | 可访问性与验收收口（`progressbar`/`aria-live`/44 px/窄屏 + 闸门增量断言） | **P1** | T-UI-013、T-UI-014、T-UI-015 | `check_frontend.py` 增量断言（≥31 条）+ 截图 | `python scripts/check_frontend.py --strict` + `python -m unittest discover -s tests -t . -p "test_*.py"` | 一天 | 否（收口） |
+
+> 统计：**7** 个任务（P0 5 / P1 2），合计约 **5 人日**；不新增任何 Python 运行时依赖、不新增文件到 `dashboard/`。
+
+### E.3 T-UI-010 · 上传视图骨架与入口（P0 · 阻断）
+
+- **目标**：在看板内提供唯一入口与四区容器，使上传页「可打开、可关闭、不重载、不干扰 2 s 轮询」；本任务**只做骨架**，不含任何上传请求。
+- **交付物**：`dashboard/index.html`（既有 `<style>` 内追加 `.upload-*` 样式；既有 `<script>` 内追加 `// === UP-BEGIN/END ===` 段）；`scripts/check_frontend.py` 追加 2 条断言。
+- **依赖前置**：无（**本组第一个开工任务**；开工前 `python scripts/check_frontend.py --strict` 必须是 29/29 绿）。
+- **实现要点**：
+  - [ ] **T-UI-010-S1｜入口按钮**：在 `#fsBtn` 之后插入 `<button id="uploadBtn" type="button" class="link-btn" aria-label="打开上传视频视图">上传视频</button>`；`min-height:44px`；Tab 可达、Enter/Space 激活。
+  - [ ] **T-UI-010-S2｜视图容器**：`<section id="uploadPanel" class="panel upload-panel" aria-label="上传视频" hidden>`，内含四个固定 id 占位：`#upForm`、`#upProgress`、`#upResult`、`#upList`；不得新增第二个 `<video>`/`<canvas>`。
+  - [ ] **T-UI-010-S3｜开合逻辑**：`openUpload()` 置 `hidden=false` 并聚焦首个输入；`closeUpload()` 置 `hidden=true` 后调 `refreshNow()` 一次，保证关闭后 ≤1 个轮询周期（2.5 s）看到最新数据；**不得 `location.reload()`**。
+  - [ ] **T-UI-010-S4｜状态机容器**：`const UP_STATE = {IDLE, VALIDATING, INVALID, UPLOADING, PROCESSING, SUCCESS, FAILED, CANCELLED}` + `let upState = "IDLE"`；`setUpState(next)` 只负责状态写读与文案，不承载请求。
+  - [ ] **T-UI-010-S5｜调度隔离**：上传侧计时器独立命名 `upPollTimer`/`upTimer`，**禁止**读写 `currentInterval`/`nextPollAt`/`failCount`；`refresh()`、`tick()`、`tick` 内 `setTimeout(tick, 1000)` **一行不改**。
+  - [ ] **T-UI-010-S6｜零副作用打开**：视图未打开且 `upState==="IDLE"` 时，页面不得因本任务引入任何网络请求（Network 面板打开前后请求集合不变）。
+  - [ ] **T-UI-010-S7｜单文件零外链**：结构/样式/脚本全部内联；不新增 `<script src>`、`<link>`、CDN、字体、图标文件。
+- **验收标准**：
+  - 机器：`CMD-UI-20`（`ls dashboard` 仅 `index.html`）、`CMD-UI-22`（无外链）通过。
+  - 机器：`grep -c 'id="uploadPanel"' dashboard/index.html` == 1；`grep -c 'id="uploadBtn"' dashboard/index.html` == 1；`grep -c '<video' dashboard/index.html` == 1。
+  - 机器：`python scripts/check_frontend.py --strict` 退出码 0，条数 = 29 + 本任务新增（≥30），**既有 29 条全绿**。
+  - 机器：`python -m py_compile service/main.py scripts/check_frontend.py` 退出码 0（证明后端与脚本零语法改动）。
+  - 人工（登记至 `MAN-FUI-04`）：视图开合时 Network 无整页文档请求；看板仍 3 请求 / 2 s。
+- **追溯**：`REQ-UI-032`（单文件零外链，P0）、`REQ-UI-033`（入口与视图隔离，P0）、9.2.1、`AMEND-FUI-01/02`、`C-FUI-01/03`、`C-01/C-02/C-03`、G-FUI-02/G-FUI-04。
+- **预估工作量**：半天
+
+### E.4 T-UI-011 · 表单与预校验（P0 · 阻断）
+
+- **目标**：把 9.3 六字段落为可填、可校验、可锁定、可回填的表单，并在发送前拦截四类非法文件，做到「0 请求即拦住、拦住后可修正」。
+- **交付物**：`#upForm` 内 6 个控件 + `<label for>`；`upValidate()`、`upFileMeta()`、`upFmtBytes()`、`upParseStartMs()`、`upRoiOk()`；`upInvalid` 错误汇总区。
+- **依赖前置**：T-UI-010（容器与 `setUpState()` 必须已存在）。
+- **实现要点**：
+  - [ ] **T-UI-011-S1｜控件与标签**：`<input type="file" id="upFile" accept="video/mp4,.mp4">`、`#upDevice`、`#upStart`（`type="datetime-local"`）、`#upStartMs`（只读回显）、`#upFloor`、`<details id="upAdv">` 内 `#upRoi`；每个控件必须有 `<label for>`；`#upSubmit`/`#upCancel`。
+  - [ ] **T-UI-011-S2｜设备号规范化**：仅在 `blur`/提交时 `value.trim().toUpperCase()`，不在输入过程中实时报错；正则常量 `UP_DEV_RE = /^[A-Z0-9][A-Z0-9-]{2,23}$/`；`ELEV-DEMO-001` 显式拒绝；文案「设备编号格式不对（例：ELEV-3F-001）」。
+  - [ ] **T-UI-011-S3｜录制时间语义**：标签文案「录制时间（不是现在）」；`datetime-local` → 本机时区 → **13 位毫秒**写 `upStartMs` 并回显；为空禁止提交；默认值**只允许**取 `file.lastModified` 且旁注「默认取自文件修改时间，可修改」；**禁止** `Date.now()` 静默填充（`REQ-UI-037`）。
+  - [ ] **T-UI-011-S4｜文件预校验**：类型（`file.type==="video/mp4"` 或 `.mp4` 后缀）、`size ≤ 209715200`、时长 `4~600 s`；本地时长用 `URL.createObjectURL(file)` + `loadedmetadata` 读取，读完立即 `revokeObjectURL`；**禁止** `FileReader.readAsArrayBuffer`/`readAsDataURL`（`C-FUI-06`）。
+  - [ ] **T-UI-011-S5｜元数据回显**：选择文件后回显「文件名 + 大小（`upFmtBytes`）+ 时长 + 分辨率」；读取失败显示「文件信息待服务端确认」且**不阻断**提交（后由服务端 422 兜底）。
+  - [ ] **T-UI-011-S6｜门区**：`#upRoi` 只接受 `x1,y1,x2,y2` 四非负整数且 `x2>x1`、`y2>y1`；非法即时标记 + 提交拦截「门区坐标不合法」；留空时在字段下方常驻「未填门区时按画面下部 1/3 推断」，且该提示在结果区保留（`REQ-UI-038`）。
+  - [ ] **T-UI-011-S7｜楼层**：≤8 字符；空值展示为「未知楼层」，**不得渲染裸 `?`**；提交时若为空则不发送 `X-Upload-Location`（由服务端记 `?`）。
+  - [ ] **T-UI-011-S8｜表单锁定**：`UPLOADING`/`PROCESSING` 期间 `#upFile/#upDevice/#upStart/#upFloor/#upRoi` 全部 `disabled`；`SUCCESS` 清空并回填上次设备号/楼层；`FAILED`/`CANCELLED` 解锁但**保留已填值**（`REQ-UI-034`）。
+  - [ ] **T-UI-011-S9｜偏好回填（持久化边界）**：`localStorage` 仅写 `up.pref.device`/`up.pref.floor`/`up.pref.view` 三个短字符串；**禁止**写文件对象、视频字节、帧、告警正文（`AMEND-FUI-04`/`C-FUI-07`）。
+  - [ ] **T-UI-011-S10｜提交闸门**：任一必填缺失或 `upInvalid` 非空 → `#upSubmit.disabled = true`，并在 `aria-live` 区给出对应中文提示；未选文件提示「请选择 MP4 视频」。
+- **验收标准**：
+  - 机器：`grep -n "A-Z0-9-" dashboard/index.html` 命中正则常量；`grep -c "ELEV-DEMO-001" dashboard/index.html` ≥1；`grep -c "录制时间" dashboard/index.html` ≥2。
+  - 机器：`grep -n "Date.now()" dashboard/index.html` 结果中**不得**出现在 `upStart` 默认值赋值行（人工比对 3 行上下文）。
+  - 机器：`python scripts/check_frontend.py --strict` 全绿（29 + 新增）。
+  - 机器：`python -m unittest tests.test_upload_accept -v` 全绿（证明前端未改后端契约）。
+  - 人工（`MAN-FUI-02` 前半）：`.mov`、`>200 MB`、`<4 s`、`>600 s` 四类样本均 **0 请求**且文案正确；换合法文件后可继续（`REQ-UI-036`）。
+- **追溯**：`REQ-UI-034`（P1）、`REQ-UI-035/036/037`（P0）、`REQ-UI-038/039`（P1）、9.3 字段表与联动规则 1~5、`service/upload.py:73-74、286-303`、`DEC-UP-01`、`REQ-UP-003/010/012/020`、`C-FUI-06`。
+- **预估工作量**：一天
+
+### E.5 T-UI-012 · 传输层（P0 · 阻断）
+
+- **目标**：按 4.2.1 用 raw body 把 `File` 流式发出，传输进度可见可取消，并把上传失败**只**呈现于本视图，不污染全局连接态。
+- **交付物**：`upSend()`（`XMLHttpRequest`）、`upAbort()`、`#upTransBar/#upTransText/#upCancel`、`upHeaderSafe()`。
+- **依赖前置**：T-UI-011（`upValidate()` 通过且 `upState` 置 `UPLOADING` 后才发送）。
+- **实现要点**：
+  - [ ] **T-UI-012-S1｜请求构造**：`new XMLHttpRequest()` → `xhr.open("POST", "/api/v1/upload/video")`；`setRequestHeader("Content-Type","video/mp4")`；必填 `X-Upload-Device-Id`、`X-Upload-Start-Ts-Ms`；可选 `X-Upload-Location`、`X-Upload-Door-Roi`、`X-Upload-Name`；头值统一过 `upHeaderSafe()`（去 CR/LF，非 ASCII 名用 `encodeURIComponent` 后再截 64）。
+  - [ ] **T-UI-012-S2｜`Content-Length` 口径**：由浏览器对 `File` body **自动附加**；代码**不得**手写该头（XHR 中会被忽略或抛 `Refused to set unsafe header`）；验收改以 Network 面板核对（E.14-④）。
+  - [ ] **T-UI-012-S3｜流式发送**：`xhr.send(file)` 直接传 `File` 对象，**禁止**`FileReader`/`new Blob()` 整块读入；`xhr.timeout = 0`（长传不中断，改由取消按钮兜底）；单次仅 1 个 `xhr`（`upXhr` 全局唯一）。
+  - [ ] **T-UI-012-S4｜传输进度**：`xhr.upload.onprogress` → `#upTransText` 显示「已上传 X / Y（Z%）」、`#upTransBar` 同步 `aria-valuenow`；百分比**单调不减**；传输到 100% 时文案切「已上传，开始处理」。
+  - [ ] **T-UI-012-S5｜取消**：`#upCancel` → `xhr.abort()` → `upState="CANCELLED"` → 文案「已取消，未产生告警」；1.5 s 后回 `IDLE` 并解锁表单、保留值。
+  - [ ] **T-UI-012-S6｜响应分型**：`201/202` → 新建任务；`200` → 幂等「该视频此前已上传，继续查看处理进度」并复用返回 `task_id`（`REQ-UI-043`）；`4xx/5xx` → 解析 `detail.code`/`detail.message`，交给 T-UI-013 的 `UP_ERR` 映射。
+  - [ ] **T-UI-012-S7｜两套进度物理隔离**：传输变量 `upTransPct`、处理变量 `upProcPct`；传输区 `#upTrans*`、处理区 `#upProc*`；**禁止**任一写入对方 DOM（`REQ-UI-041`）。
+  - [ ] **T-UI-012-S8｜错误本地化**：上传失败只写 `#upErr` + `aria-live`；**禁止调用 `setConn()`**（`C-FUI-08`/`REQ-UI-052`）；`setConn()` 函数体一行不改。
+  - [ ] **T-UI-012-S9｜并发闸门**：`upBusy` 为真时禁用 `#upSubmit` 并提示「当前有视频在处理，请稍后再传」，避免无谓触发 `503 UP_BUSY`。
+- **验收标准**：
+  - 机器：`CMD-UI-23`（`grep -c "X-Upload-Device-Id\|X-Upload-Start-Ts-Ms\|X-Upload-Location\|X-Upload-Door-Roi" dashboard/index.html` ≥ 3）。
+  - 机器：`CMD-UI-24`（`grep -c "FormData" dashboard/index.html` == 0）；`grep -c "XMLHttpRequest" dashboard/index.html` ≥ 1；`grep -c "FileReader" dashboard/index.html` == 0。
+  - 机器：`git diff -U0 dashboard/index.html | grep -c "^-.*setConn"` == 0（全局连接态零改写）。
+  - 机器：`python scripts/check_frontend.py --strict` 全绿；`python -m unittest tests.test_upload_accept tests.test_upload_record -v` 全绿。
+  - 人工（`MAN-FUI-01/04/10`）：100 MB 文件百分比单调递增、页面可交互；取消后回可重传态；上传期间看板仍 3 请求 / 2 s；Network 确认 `Content-Type: video/mp4` + 必填 `X-Upload-*` + `Content-Length`。
+- **追溯**：`REQ-UI-040/041`（P0）、`REQ-UI-043`（P0）、`REQ-UI-052`（P1）、9.4 前两行、`REQ-UP-002/006`、4.2.1、`C-FUI-02/06/08`、G-FUI-01。
+- **预估工作量**：半天
+
+### E.6 T-UI-013 · 任务进度与错误映射（P0 · 阻断）
+
+- **目标**：拿到 `task_id` 后以 ≥1000 ms 独立轮询收敛到 `done/failed`，并把 19 类错误码逐条翻成中文文案 + 下一步动作；`produced=0` 必须是成功而不是失败。
+- **交付物**：`upPoll()`/`upStopPoll()`/`upRenderTask()`、`UP_ERR`（19 项）、`UP_STAGE`、`UP_ITEM_STATE`（供 T-UI-014 复用）、`#upProcBar/#upProcText/#upEta/#upFrames`。
+- **依赖前置**：T-UI-012（必须有 `task_id` 来源与两套进度区）。
+- **实现要点**：
+  - [ ] **T-UI-013-S1｜首查**：收到 `task_id` 后**立即**调用一次 `GET /api/v1/upload/tasks/{task_id}`（不等定时器）；未拿到 `task_id` 前不得轮询（9.4「禁止」列）。
+  - [ ] **T-UI-013-S2｜独立轮询**：`const UP_POLL_MS = 1200`（**≥1000**）；`upPollTimer = setTimeout(upPoll, UP_POLL_MS)` 串行自调度；**禁止** `setInterval`；**禁止**复用 `tick()`/`nextPollAt`/`currentInterval`（`AMEND-FUI-02`）。
+  - [ ] **T-UI-013-S3｜收敛与停止**：`state==="done"||"failed"` → `upStopPoll()` 并清空定时器；连续 3 次查询失败 → `FAILED` + 「进度查询失败，请稍后重试」+ 停止；未知 `404 UP_TASK_NOT_FOUND` → 停止并给「重新上传」入口。
+  - [ ] **T-UI-013-S4｜可见性**：在既有 `visibilitychange` 监听器内**追加一行** `if (typeof upResume === "function") upResume();`（与既有 `camResume` 同体例），**不新增第二个监听器**；`upPause()` 清定时器，`upResume()` 在可见时立即补查一次。
+  - [ ] **T-UI-013-S5｜进度渲染**：显示 `state`/`stage`/`progress`/`frames_done`/`frames_total`/`eta_sec`/`alerts.produced`/`feature_mode`；`stage` 映射「探测中/抽帧中/判定中/生成报告中/完成」；`progress` **不得本地递减**（服务端回退除外）。
+  - [ ] **T-UI-013-S6｜错误码常量**：`UP_ERR` 必须覆盖 4.3 的 **19** 个 `code`，每项含 `{http, msg, action}`，文案逐字取 9.5 表；未知 code 兜底「上传失败：<message>」并把 HTTP 状态码作为次要信息。
+  - [ ] **T-UI-013-S7｜done 分支**：`progress=100`；`alerts.produced>0` → 「处理完成，产生 N 条告警」+ 告警入口；`produced===0` → 「处理完成，未产生告警」+ 原因说明（未达滞留/门区/人数阈值），**不得套用错误样式**（`REQ-UI-047`）。
+  - [ ] **T-UI-013-S8｜failed 分支**：展示错误码对应文案 + `error` 原文（次要）+ 已保留帧数提示（若返回）；进度停在失败点（不回 0%）；保留表单并给「重试」入口。
+  - [ ] **T-UI-013-S9｜状态解耦**：轮询失败**不**触碰 `connState`；`#uploadBtn` 的禁用只与 `connState==="offline"` 绑定（T-UI-015-S7 接线）。
+- **验收标准**：
+  - 机器：`grep -c "UP_" dashboard/index.html` ≥ 19；`grep -n "UP_POLL_MS" dashboard/index.html` 存在且值为 1200（≥1000）。
+  - 机器：`CMD-UI-21`（`grep -o "/api/v1/upload/[a-z]*" dashboard/index.html | sort -u` 仅 `video`/`tasks`/`items` 三类）。
+  - 机器：`grep -c "upload/tasks/" dashboard/index.html` ≥ 1；`grep -c "setInterval" dashboard/index.html` 与基线一致（上传侧不新增）。
+  - 机器：`python scripts/check_frontend.py --strict` 全绿（本任务新增「19 码全覆盖」断言）。
+  - 机器：`python -m unittest tests.test_upload_task -v` 全绿。
+  - 人工（`MAN-FUI-02/03`）：至少 400/413/415/422/503/507 六类文案与动作正确；同文件二次上传走 200 分支且沿用原任务；切后台 30 s 无任务请求、切回立即补查一次。
+- **追溯**：`REQ-UI-042/044`（P0）、`REQ-UI-043/047`（P0）、`REQ-UI-045`（P1，配额文案由 T-UI-014 呈现）、9.4 进度表与可访问性段、9.5 全表、4.3、`REQ-UP-024`、G-FUI-03。
+- **预估工作量**：一天
+
+### E.7 T-UI-014 · 上传清单与删除（P1 · 并行支线）
+
+- **目标**：在视图内提供配额概览 + 只读服务端顺序的清单 + 二次确认删除，形成「上传—查看—清理」闭环；**不进入 2 s 轮询**。
+- **交付物**：`#upList` 区（配额条 + `ul` 清单 + 刷新按钮）、`loadUploadItems()`、`renderUploadItems()`、`onUpDeleteClick()`、`doUpDelete()`。
+- **依赖前置**：T-UI-010（容器与开合）。**并行窗口**：可与 T-UI-011~013 同时进行（文件同一、段落不同），不阻塞主路径。
+- **实现要点**：
+  - [ ] **T-UI-014-S1｜拉取时机**：仅「打开上传视图 / 一次上传完成 / 点击刷新」三处调用 `loadUploadItems()`；**禁止**在 `tick()`/`refresh()` 内调用（`REQ-UI-055`/9.6.2）。
+  - [ ] **T-UI-014-S2｜配额**：`bytes_used/bytes_limit`（转 GB 两位小数）+ `items_used/items_limit`；占用 ≥90% 时加警示色 + 文案「空间即将用尽，请先清理」；`507` 时提供跳转到本清单的入口（`REQ-UI-045`）。
+  - [ ] **T-UI-014-S3｜逐项字段**：文件名、设备号、楼层（`"?"`→「未知楼层」）、大小、时长、状态、告警条数、接收时间、到期时间；全部 `document.createElement` + `textContent` 渲染（既有断言 `innerHTML ≤ 1`）。
+  - [ ] **T-UI-014-S4｜排序只读**：严格按接口返回顺序渲染；**禁止** `Array.prototype.sort` 作用于 `items`（`REQ-UI-049`）。
+  - [ ] **T-UI-014-S5｜空态**：`total===0` → 「暂无上传记录」；不得显示 404/空白/加载中残留。
+  - [ ] **T-UI-014-S6｜状态映射**：复用 T-UI-013 的 `UP_ITEM_STATE`：`received/extracted/judged/reported/failed` → 中文；`failed` 行提供错误码查看入口。
+  - [ ] **T-UI-014-S7｜删除二次确认**：`onUpDeleteClick()` 首次只置 `dataset.confirm="1"` + 文案「再点一次确认」+ 4 s 自动复位（与既有 `onAckClick` 同体例），**首次不发请求**；二次才发 `DELETE /api/v1/upload/items/{upload_id}`；同一时刻全局只允许 1 行处于确认态。
+  - [ ] **T-UI-014-S8｜删除结果分型**：`200` → 「已删除原视频，判定依据保留」并仅移除该行；`404` → 「记录不存在或已过期」+ 重拉清单；`409` → 「删除失败，请稍后重试」+ 保留该行；请求中该行按钮 `disabled` + 「删除中…」。
+  - [ ] **T-UI-014-S9｜播放不新增 video**：点击清单「查看画面」走既有 `camSwitch(source_id, false)` 并展开 `#camPanel`；**不得**新建 `<video>` 元素（守住既有「`<video>` 恰 1 个」断言）。删除后若当前 `camSource` 即该源，回落到 `auto` 并重拉源。
+  - [ ] **T-UI-014-S10｜删除不影响告警**：删除成功后**不**从 `nodesById`/`alertCache` 移除任何告警节点，也不触发 `setStatusTab()` 重置（`REQ-UI-050` 第 4 条）。
+- **验收标准**：
+  - 机器：`grep -c "upload/items" dashboard/index.html` ≥ 2（GET 与 DELETE 各 1）；`grep -n "items.sort" dashboard/index.html` 无输出。
+  - 机器：`grep -c "<video" dashboard/index.html` == 1；`grep -c "暂无上传记录" dashboard/index.html` ≥ 1。
+  - 机器：`CMD-UI-21` 三类路径收敛；`python scripts/check_frontend.py --strict` 全绿。
+  - 机器：`python -m unittest tests.test_upload_record -v` 全绿（items 排序/删除 3 态契约未被前端假设错）。
+  - 人工（`MAN-FUI-06`）：首次点击 0 请求、二次 1 请求；404/409 文案正确；删除后告警列表不变；清单顺序与接口一致。
+- **追溯**：`REQ-UI-049/050`（P0）、`REQ-UI-045`（P1）、9.6.2/9.6.3、4.2.3/4.2.4、`REQ-UP-004`、`REQ-UI-018/019`、`REQ-UI-021/028`。
+- **预估工作量**：一天
+
+### E.8 T-UI-015 · 联动与隐私（P0 · 阻断）
+
+- **目标**：上传完成后「告警可见、画面可选、水印正确、档位如实、时间不改写」，并把断连时的入口禁用接到全局连接态。
+- **交付物**：`upAfterDone()`、`upRefreshSources()`、`#camWm` 角标来源切换、结果区三块提示（姿态/历史时间/默认门区）、`#uploadBtn` 断连联动。
+- **依赖前置**：T-UI-013（必须已有 `state=done`、`alerts.produced`、`start_ts_ms`、`feature_mode`）。
+- **实现要点**：
+  - [ ] **T-UI-015-S1｜看板刷新**：`upState="SUCCESS"` 后调一次 `refreshNow()`（既有函数，不改）；`produced>0` 时新告警须在 ≤2.5 s 内出现（前提是落入当前筛选）。
+  - [ ] **T-UI-015-S2｜画面源刷新**：新增 `upRefreshSources()`：取 `GET /api/v1/camera/sources` → 更新 `camSources` → **先清空 `#camSource` 的 option 并补回「跟随告警」** 再调既有 `camFillSelect()`（既有函数只 append，直接复调会产生重复选项，这是本任务必须处理的真实约束）。
+  - [ ] **T-UI-015-S3｜告警入口**：结果区「查看告警」按钮 → `setStatusTab("active")` + 滚动到 `#list` 并高亮首条新告警；**不新增接口**。
+  - [ ] **T-UI-015-S4｜水印切换**：给既有 `<div class="cam-wm">` 追加 `id="camWm"`（保留 `class="cam-wm"` 与「演示数据 · 非取证」字面量），新增 `upSyncWatermark()`：`camSource.demo===false` → 「用户上传 · 非取证」，否则恢复「演示数据 · 非取证」（`AMEND-FUI-03`）。
+  - [ ] **T-UI-015-S5｜姿态档位**：`feature_mode==="heuristic" || degraded===true` → 结果区常驻「未启用姿态模型 · 仅按滞留与门区判定」；页面内**禁止**「倒地检测」「准确率」等表述（`REQ-UI-051`/`C-FUI-05`）。
+  - [ ] **T-UI-015-S6｜历史时间**：`upStartMs < 今日 0 点` → 「按录制时间入库，不计入今日告警」；**不得**改写 `start_ts_ms`、不得阻断（`REQ-UI-048`）。
+  - [ ] **T-UI-015-S7｜断连联动**：在 `setConn()` 之后追加 `upSyncEntry()`（不改 `setConn` 本体）：`connState==="offline"` → `#uploadBtn.disabled=true` + `title="连接断开，暂不可上传"`；恢复 `online/partial` 自动解除且**表单不丢**（`REQ-UI-056`）。
+  - [ ] **T-UI-015-S8｜隐私红线**：不导出帧/截图/骨架；`localStorage`/`sessionStorage` 仅偏好与既有 `camSource`；`grep -E "face|recognize|accuracy"` 零命中。
+- **验收标准**：
+  - 机器：`grep -c "用户上传 · 非取证" dashboard/index.html` ≥ 1 **且** `grep -c "演示数据 · 非取证" dashboard/index.html` ≥ 1（前者新增、后者必须保留以过既有水印断言）。
+  - 机器：`grep -c "/api/v1/camera/sources" dashboard/index.html` ≥ 2（初始化 + 完成后刷新）；`grep -c "不计入今日告警" dashboard/index.html` ≥ 1；`grep -c "未启用姿态模型" dashboard/index.html` ≥ 1。
+  - 机器：`grep -nE "face|recognize|accuracy" dashboard/index.html` 无输出；`grep -c "FileReader\|toDataURL\|toBlob" dashboard/index.html` == 0。
+  - 机器：`python scripts/check_frontend.py --strict` 全绿（含既有「画面水印 演示数据 · 非取证」、「`<video>` 恰 1 个」）。
+  - 机器：`python -m unittest tests.test_upload_sources tests.test_camera_sources -v` 全绿。
+  - 人工（`MAN-FUI-05/07/09`）：上传困人视频后告警出现且可点进画面；角标为「用户上传 · 非取证」；昨日录制件出现「不计入今日告警」且 `/alerts` 时间未变；停服务入口禁用、恢复自动可用且表单仍在。
+- **追溯**：`REQ-UI-046/047`（P0）、`REQ-UI-048`（P1）、`REQ-UI-051`（P0）、`REQ-UI-056`（P1）、9.6.1、`AMEND-FUI-03`、`REQ-UP-019/021/022`、`camera.md` 5.8、G-FUI-01/G-FUI-05。
+- **预估工作量**：半天
+
+### E.9 T-UI-016 · 可访问性与验收收口（P1 · 收口）
+
+- **目标**：让上传视图「读屏可播报、键盘可完成、窄屏不横滚」，并把全部增量化为可复跑静态断言，形成 ≥31/31 的回归闸门。
+- **交付物**：`#upTransBar`/`#upProcBar` 的 `role="progressbar"` 语义、`aria-live` 播报、44 px 触控、`@media (max-width: 768px)` 单列规则、`scripts/check_frontend.py` 增量断言与两常量调整、三档截图。
+- **依赖前置**：T-UI-013、T-UI-014、T-UI-015（进度、清单、结果区均需已成型，否则断言会空转）。
+- **实现要点**：
+  - [ ] **T-UI-016-S1｜进度语义**：两条进度各 `role="progressbar"` + `aria-valuemin="0"` + `aria-valuemax="100"` + `aria-valuenow` + `aria-valuetext`（传输：「已上传 X MB / 共 Y MB」；处理：「已处理 A / B 帧，预计剩余 C 秒」）。
+  - [ ] **T-UI-016-S2｜播报**：单一 `#upLive`（`role="status" aria-live="polite"`）在四个时点各播报一次：开始上传 / 开始处理 / 处理完成 / 处理失败；错误区 `role="alert"`（或 `aria-live="assertive"`）。
+  - [ ] **T-UI-016-S3｜44 px 与键盘**：上传视图内所有 `button/input/select` 满足 `min-height:44px`；Tab 顺序为 入口→文件→设备号→录制时间→楼层→高级→提交→取消→清单；Enter/Space 可激活；`focus-visible` 环清晰（复用既有 `:focus-visible` 规则，不新建体系）。
+  - [ ] **T-UI-016-S4｜窄屏单列**：在**既有** `@media (max-width: 768px)` 块内追加 `.upload-grid { grid-template-columns: 1fr }` 等规则；进度条与操作按钮 `width:100%`；375 与 768 均无横向滚动。
+  - [ ] **T-UI-016-S5｜闸门常量（一次性改到位）**：`MAX_BYTES = 120 * 1024`；`API_ALLOWED` 追加 `"/api/v1/upload/"`；**其余 29 条断言一条不删、不改判定语义**（体积断言的**阈值**由 48 KB 放宽到 120 KB，属 `AMEND-FUI-01` 同一授权，与 `AMEND-CAM-03` 同体例）。
+  - [ ] **T-UI-016-S6｜新增断言（≥2 条）**：建议 6 条——① `progressbar` 与 `aria-valuenow` ≥2；② `X-Upload-*` 头 ≥3 且 `FormData`==0；③ `UP_` 错误码 ≥19；④ 「用户上传 · 非取证」存在且「演示数据 · 非取证」仍在；⑤ `id="uploadPanel"` 与 `id="uploadBtn"` 各 1；⑥ `upload/tasks/` 与 `upload/items` 路径存在。
+  - [ ] **T-UI-016-S7｜闸门顺序**：**先**改常量 → 跑 `--strict` 必须仍 29/29（页面未改，证明阈值放宽未掩盖既有失败）→ **再**加新断言（先红）→ 最后补实现转绿。
+  - [ ] **T-UI-016-S8｜全量回归**：`python -m unittest discover -s tests -t . -p "test_*.py"` 全绿；`git status --short service requirements*.txt` 无输出。
+  - [ ] **T-UI-016-S9｜截图归档**：375×667、768×1024、1920×1080 三档上传视图截图（人工/换环境，登记 `MAN-FUI-08`）。
+- **验收标准**：
+  - 机器：`CMD-UI-25`（`grep -c "progressbar\|aria-valuenow"` ≥ 1，实际要求 ≥2 条进度各一）。
+  - 机器：`CMD-UI-26`（`python scripts/check_frontend.py --strict` 退出码 0，**≥31/31**）；`CMD-UI-27`（unittest 全绿）；`CMD-UI-28`（`git status --short service requirements*.txt` 无输出）；`CMD-UI-29`（`wc -c dashboard/index.html` ≤ 122880 B）。
+  - 机器：`python -m py_compile scripts/check_frontend.py service/main.py` 退出码 0；`CMD-UI-20/22` 仍通过（单文件、零外链）。
+  - 人工（`MAN-FUI-08`）：375/768 无横向滚动、无文字遮挡；仅用键盘完成「选文件→填表→上传→取消」；读屏播报四个时点各一次。
+- **追溯**：`REQ-UI-053/054`（P1）、`REQ-UI-055`（P1）、`REQ-UI-032`（体积与单文件）、9.4 进度可访问性段、9.9.1、`A-01~A-07`、`REQ-UI-006/021/022/023/026/028/029`、`C-03/C-FUI-01`。
+- **预估工作量**：一天
+
+### E.10 依赖关系图
+
+```mermaid
+graph TD
+    U010["T-UI-010<br/>上传视图骨架与入口 🔴"]
+    U011["T-UI-011<br/>表单与预校验 🔴"]
+    U012["T-UI-012<br/>传输层 🔴"]
+    U013["T-UI-013<br/>任务进度与错误映射 🔴"]
+    U014["T-UI-014<br/>上传清单与删除（P1 支线）"]
+    U015["T-UI-015<br/>联动与隐私 🔴"]
+    U016["T-UI-016<br/>可访问性与验收收口"]
+
+    U010 --> U011
+    U011 --> U012
+    U012 --> U013
+    U013 --> U015
+    U015 --> U016
+    U013 --> U016
+    U014 --> U016
+    U010 -.并行支线.-> U014
+
+    classDef p0 fill:#ffe8e8,stroke:#dc2626
+    classDef p1 fill:#fff7e6,stroke:#d97706
+    class U010,U011,U012,U013,U015 p0
+    class U014,U016 p1
+```
+
+### E.11 关键路径、并行点与阻断点
+
+**关键路径（唯一串联链）**：
+
+```
+T-UI-010 → T-UI-011 → T-UI-012 → T-UI-013 → T-UI-015 → T-UI-016
+```
+
+| 项 | 结论 | 依据 |
+|---|---|---|
+| **关键路径** | `010 → 011 → 012 → 013 → 015 → 016` | 上表；每个后置任务都消费前者的 DOM id、状态变量或数据字段，串行不可换序 |
+| **并行点** | `T-UI-014` 只依赖 `T-UI-010`，可与 `011/012/013` 全程并行 | 清单区与表单/传输段在 `index.html` 内为不同段落；共用函数 `UP_ITEM_STATE` 由 013 先落地、014 引用（若 013 未完成，014 先自定义同名常量并在 013 落地时合并） |
+| **软并行** | `T-UI-016-S5/S6`（闸门常量与断言）可在 011 期间先写「先红」断言 | 断言只读文件文本，不依赖运行 |
+| **阻断点（唯一）** | `010/011/012/013/015` 任一未完成 → **上传主路径不可演示** | 与 `frontend.md` 9.8「唯一阻断点」一致 |
+| **非阻断** | `014`（P1 清单/删除）、`016`（P1 可访问性）失败只降级，不阻断主路径 | 但 P0 需求 `REQ-UI-049/050` 落在 014，见 E.14-③ |
+
+**死亡线口径（本轮）**：P0 全绿 + `CMD-UI-26/27/28` 通过，才可宣布「上传页完成」；`MAN-FUI-01~10` 未在普通环境跑过，只能报「静态可验部分全部通过」。
+
+### E.12 需求覆盖自检（REQ-UI-032~056）
+
+| 需求组 | 覆盖编号 | 覆盖任务 | 覆盖说明 |
+|---|---|---|---|
+| 资产、入口与边界 | `REQ-UI-032/033`（P0）、`034`（P1） | T-UI-010 | 单文件零外链、入口开合、四区容器、状态机容器 |
+| 表单与预校验 | `035/036/037`（P0）、`038/039`（P1） | T-UI-011 | 六字段、设备号正则、13 位录制时间、四类文件拦截、门区与元数据回显 |
+| 传输与处理进度 | `040/041/042/043/044`（P0）、`045`（P1） | T-UI-012（040/041/043）、T-UI-013（042/044/045） | raw body 请求、两套进度、独立轮询、200 幂等、19 码文案、507 清理入口 |
+| 结果与联动 | `046/047`（P0）、`048`（P1） | T-UI-015 | 告警/画面源刷新、水印切换、0 条合法、历史时间提示 |
+| 清单与删除 | `049/050`（P0） | T-UI-014 | 配额、逐项字段、只读排序、空态、二次确认、404/409 分型 |
+| 隐私、状态与体验 | `051`（P0）、`052/053/054/055/056`（P1） | T-UI-015（051/052/056）、T-UI-016（053/054/055） | 水印与隐私词、错误本地化、progressbar/aria-live/44 px、窄屏、性能边界 |
+
+> 计数核对：25 条 = P0 15（032/033/035/036/037/040/041/042/043/044/046/047/049/050/051）+ P1 10（034/038/039/045/048/052/053/054/055/056）；每条至少被一个任务兜住，无孤儿需求。
+
+### E.13 验收命令汇总（与 `CMD-UI-20~29` 对齐）
+
+> 全部命令在项目根目录的 **Git Bash** 下执行；`cmd` 下可将 `grep` 换为 `findstr`，但以 Git Bash 为准（与第 7 章既有 `CMD-UI` 同体例）。
+
+| 编号 | 命令 | 预期 | 归属任务 |
+|---|---|---|---|
+| `CMD-UI-20` | `ls dashboard` | 仅 `index.html`（文件数 =1） | 010、016 |
+| `CMD-UI-21` | `grep -o "/api/v1/upload/[a-z]*" dashboard/index.html \| sort -u` | 仅 `video`/`tasks`/`items` 三类 | 013、014 |
+| `CMD-UI-22` | `grep -nE "https?://\|<link\|<script[^>]*src\|<img" dashboard/index.html` | 无输出 | 010、016 |
+| `CMD-UI-23` | `grep -c "X-Upload-Device-Id\|X-Upload-Start-Ts-Ms\|X-Upload-Location\|X-Upload-Door-Roi" dashboard/index.html` | ≥3 | 011、012 |
+| `CMD-UI-24` | `grep -c "FormData" dashboard/index.html` | 0 | 012、016 |
+| `CMD-UI-25` | `grep -c "progressbar\|aria-valuenow" dashboard/index.html` | ≥1（实际要求 ≥2 条进度各一） | 016 |
+| `CMD-UI-26` | `python scripts/check_frontend.py --strict` | 退出码 0，≥31/31（既有 29 条不删） | 010~016（每次） |
+| `CMD-UI-27` | `python -m unittest discover -s tests -t . -p "test_*.py"` | 全绿 | 016 |
+| `CMD-UI-28` | `git status --short service requirements*.txt` | 无输出 | 012、015、016 |
+| `CMD-UI-29` | `wc -c dashboard/index.html` | ≤122880 B（120 KB） | 016 |
+| — | `python -m py_compile service/main.py scripts/check_frontend.py` | 退出码 0 | 010、016 |
+| — | `python -m unittest tests.test_upload_accept -v` | 全绿（后端契约未变） | 011 |
+| — | `python -m unittest tests.test_upload_accept tests.test_upload_record -v` | 全绿 | 012 |
+| — | `python -m unittest tests.test_upload_task -v` | 全绿 | 013 |
+| — | `python -m unittest tests.test_upload_record -v` | 全绿 | 014 |
+| — | `python -m unittest tests.test_upload_sources tests.test_camera_sources -v` | 全绿 | 015 |
+| — | `git diff -U0 dashboard/index.html \| grep -c "^-.*setConn"` | 0（全局连接态零改写） | 012、015 |
+
+**每任务收口三步（沿用既有 `frontend.md` 5.2 体例）**：① 本任务新增断言先红 → ② 实现后 `--strict` 转绿且既有 29 条仍绿 → ③ 跑该任务指定的 `unittest` 证明后端/依赖零改动。
+
+### E.14 冲突、复用与需用户拍板项
+
+| # | 事项 | 现状/证据 | 本文件处理 | 需拍板 |
+|---|---|---|---|---|
+| ① | 静态闸门断言条数 | `frontend.md` 第 9 章与 `CMD-CAM-10` 写「25 条」，实测 `check_frontend.py --strict` = **29/29**（camera 期已追加 4 条对比度断言） | 以**实测 29** 为基线，收口要求 ≥31 | 否（以实测为准） |
+| ② | `upload_video_tasks.md:22`「看板零改动」 | 该文为 `T-UP-*` 立项边界；`frontend.md` §9（2026-12-04）已把上传页提为必须 | 不回改 `upload_video_tasks.md`，冲突以上位第 9 章为准 | **是**（是否要同步回该文一行指针） |
+| ③ | `T-UI-014` 优先级 | 9.8 表标 P1；但其承载 `REQ-UI-049/050` 两条 **P0** | 任务表标「P1（承载 P0 需求）」+ 不阻断主路径 | **是**（是否提为 P0 并纳入死亡线） |
+| ④ | `Content-Length` 无法由 JS 手写 | XHR/`fetch` 对 `File` body 由浏览器自动附加，手写会被忽略/拒绝 | 静态断言只查 `X-Upload-*`；`Content-Length` 改由 Network 面板验收 | **是**（是否接受「自动附加」为 `REQ-UI-040` 合规） |
+| ⑤ | 「清单可播放」与「`<video>` 恰 1 个」 | 既有断言锁死 1 个 video；新增播放器必红 | 复用 `camSwitch()` 切到既有画面面板，不新建 video | 否（既定方案） |
+| ⑥ | 上传视图的形态未定死 | 9.2.1 说「视图/面板」，未说是否整屏；若整屏会与 `REQ-UI-029` 首屏五项冲突 | 默认**下方新增 panel**（不遮挡指标卡），开合不重载 | **是**（整屏 vs 侧栏 vs 下方 panel） |
+| ⑦ | `REQ-UI-037` 的「禁止 `Date.now()`」不可穷尽自动化 | 静态 grep 会误伤既有 `Date.now()` 用法（`relTime`/`tick` 等） | 降为「人工比对默认值赋值行 3 行上下文」+ 代码审查项 | **是**（是否接受该条只能人工/审查） |
+| ⑧ | `MAN-FUI-01~10` 不可自动化 | 需真实 MP4、真实端口、断网、读屏、100 MB、窄屏截图 | 全部登记为人工/换环境项，不冒充机器通过 | 否（受沙箱限制，如实挂账） |
+| ⑨ | `T-UI-016-S5` 改动既有断言阈值 | `MAX_BYTES 48 KB → 120 KB`、`API_ALLOWED` 追加 upload | 沿用 `AMEND-CAM-03` 同体例，只放宽常量、断言不删 | **是**（确认授权 `AMEND-FUI-01` 覆盖此常量） |
+
+> **回滚**：本组任务为纯增量，回滚 = 删除 `index.html` 中 `// === UP-BEGIN/END ===` 段、`#uploadPanel` DOM 与 `.upload-*` 样式，并把 `check_frontend.py` 的 `MAX_BYTES`/`API_ALLOWED`/新增断言回退；回滚后必须复跑 `CMD-UI-20~29` 与原第 7 章命令，确认 `REQ-UI-001~031` 仍 29/29。**不得回滚 `service/`**（本组零改动）。

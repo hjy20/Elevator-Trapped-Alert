@@ -7,6 +7,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -44,7 +45,9 @@ class TestUploadSources(unittest.TestCase):
         self.temp.cleanup()
 
     def test_demo_sources_unchanged(self):
-        payload = cam.sources_payload()
+        # 只看演示源：把本机残留的上传件隔离掉（上传源另有 test_upload_source_fields 覆盖）
+        with mock.patch.object(cam, "_upload_sources", lambda now=None: []):
+            payload = cam.sources_payload()
         self.assertEqual(len(payload["items"]), 5)
         self.assertTrue(all(item["demo"] is True for item in payload["items"]))
         self.assertEqual(payload["watermark"], cam.WATERMARK)

@@ -12,6 +12,7 @@
 import dataclasses
 import json
 import logging
+import os
 import queue
 import threading
 import time
@@ -109,15 +110,16 @@ def build_runtime_config(record: UploadRecord) -> RuntimeConfig:
 
 
 def edge_alerts(decisions: List[Decision]) -> List[Tuple[int, Decision]]:
-    """只取 `trapped` 的上升沿（脱困后再次困人算新边沿）。"""
+    """只取「困人」或「有人倒地」的上升沿（脱困/起身后再次发生算新边沿）。"""
     edges: List[Tuple[int, Decision]] = []
     previous = False
     sequence = 0
     for decision in decisions:
-        if bool(decision.trapped) and not previous:
+        active = bool(decision.trapped) or str(decision.event_type) == "faint"
+        if active and not previous:
             edges.append((sequence, decision))
             sequence += 1
-        previous = bool(decision.trapped)
+        previous = active
     return edges
 
 
@@ -125,7 +127,7 @@ def decorate_reason(
     decision: Decision, feature_mode: str, roi_source: str
 ) -> Decision:
     """D-UP-03：上传件追加 3 类扩展条目，不回灌 B 的 reason 白名单。"""
-    if not decision.trapped:
+    if not decision.trapped and str(decision.event_type) != "faint":
         return decision
     extra = [
         "feature_mode=%s" % str(feature_mode),
@@ -576,6 +578,20 @@ class UploadTaskManager:
 
         rows = result.rows
         write_vision_json(vision_path, rows)
+        # 逐帧人体关键点（回放显示"每个人在哪"）；侧车输入保留原文件，不覆盖
+        kpts_path = directory / "source_kpts.jsonl"
+        try:
+            if result.kpts_rows:
+                tmp_kpts = directory / "source_kpts.jsonl.part"
+                with open(str(tmp_kpts), "w", encoding="utf-8") as handle:
+                    for row in result.kpts_rows:
+                        handle.write(json.dumps(row, ensure_ascii=False))
+                        handle.write("\n")
+                os.replace(str(tmp_kpts), str(kpts_path))
+            elif not kpts_sidecar.is_file() and kpts_path.exists():
+                kpts_path.unlink()
+        except OSError as exc:  # noqa: BLE001 - 关键点写失败不影响判决
+            log.warning("upload_kpts_write_failed upload=%s err=%s", record.upload_id, type(exc).__name__)
         if part_path.exists():
             try:
                 part_path.unlink()
@@ -608,7 +624,21 @@ class UploadTaskManager:
             raise UploadError(500, "UP_INTERNAL", "视觉产物校验失败", reason=type(exc).__name__)
 
         cfg = build_runtime_config(record)
-        decisions = FusionRunner(cfg).run(rows, [])
+        # 「困人」阈值：门区识别成功（client/sidecar/auto）才要求「靠近门 ≥ 阈值」；
+        # 未识别时退回旧规则（人数 + 停留），避免因为没门区而永远不判困人。
+        identified = str(record.roi_source) in ("client", "sidecar", "auto")
+        try:
+            door_threshold = float(getattr(config, "UPLOAD_TRAP_DOOR", 0.60)) if identified else None
+            min_persons = int(getattr(config, "UPLOAD_TRAP_PERSONS", 1))
+        except (TypeError, ValueError):
+            door_threshold, min_persons = (0.60 if identified else None), 1
+        # 离线视频（无 IMU）用姿态证据判 U3：仅本路径放开，实时链路仍封顶 U2
+        decisions = FusionRunner(
+            cfg,
+            allow_vision_faint=True,
+            door_trap_threshold=door_threshold,
+            min_persons=min_persons,
+        ).run(rows, [])
         if not decisions:
             raise UploadError(500, "UP_INTERNAL", "判决未产出")
         validate_time_window(decisions, record.start_ts_ms, record.duration_ms)

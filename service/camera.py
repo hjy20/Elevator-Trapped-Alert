@@ -165,18 +165,26 @@ class CameraAlignment:
 
 @dataclass(frozen=True)
 class KptPerson:
-    """一个人：17 个 [x, y, conf] + 分数 + 派生包围框。"""
+    """一个人：17 个 [x, y, conf] + 分数 + 派生包围框（上传视频另带单人倒地/靠门线索）。"""
 
     keypoints: List[List[float]]
     score: float
     bbox: List[float]
+    fall: float = 0.0
+    door: float = 0.0
+    clue: bool = False
 
     def as_public(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "keypoints": [list(point) for point in self.keypoints],
             "score": float(self.score),
             "bbox": [float(value) for value in self.bbox],
         }
+        if self.clue:
+            # 只有上传视频的侧车带这两列；演示视频不输出，避免 UI 把"未知"当成 0
+            payload["fall"] = float(self.fall)
+            payload["door"] = float(self.door)
+        return payload
 
 
 @dataclass(frozen=True)
@@ -932,8 +940,29 @@ def _parse_persons(raw: Dict[str, Any]) -> List[KptPerson]:
                 score = float(scores_raw[index])
             except (TypeError, ValueError):
                 score = 1.0
+        person_fall = 0.0
+        falls_raw = raw.get("fall")
+        if isinstance(falls_raw, list) and index < len(falls_raw):
+            try:
+                person_fall = float(falls_raw[index])
+            except (TypeError, ValueError):
+                person_fall = 0.0
+        person_door = 0.0
+        doors_raw = raw.get("door")
+        if isinstance(doors_raw, list) and index < len(doors_raw):
+            try:
+                person_door = float(doors_raw[index])
+            except (TypeError, ValueError):
+                person_door = 0.0
         people.append(
-            KptPerson(keypoints=keypoints, score=score, bbox=bbox_from_points(keypoints))
+            KptPerson(
+                keypoints=keypoints,
+                score=score,
+                bbox=bbox_from_points(keypoints),
+                fall=person_fall,
+                door=person_door,
+                clue=isinstance(falls_raw, list) or isinstance(doors_raw, list),
+            )
         )
     return people
 

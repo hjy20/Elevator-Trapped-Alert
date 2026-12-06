@@ -14,7 +14,8 @@ import json
 import logging
 import os
 import time
-from dataclasses import asdict, dataclass
+from collections import deque
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -61,6 +62,8 @@ class FeatureResult:
     roi_source: str
     low_conf_count: int
     mode: str
+    # 逐帧人体关键点（与 vision.json 同帧序），写 source_kpts.jsonl 供回放显示"每个人在哪"
+    kpts_rows: List[dict] = field(default_factory=list)
 
 
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -117,6 +120,10 @@ def detect_feature_mode(base_dir: Optional[Path] = None) -> Tuple[str, bool]:
     if find_spec("ultralytics") is not None and weights.is_file() and weights.stat().st_size > 0:
         return "pose", True
     if find_spec("onnxruntime") is not None and onnx.is_file() and onnx.stat().st_size > 0:
+        return "pose", True
+    # cv2.dnn 可直接读 yolo11n-pose.onnx（与实时链路同一权重），不需要 ultralytics/onnxruntime
+    cv2_onnx = base / "models" / "yolo11n-pose.onnx"
+    if cv2_onnx.is_file() and cv2_onnx.stat().st_size > 0 and find_spec("cv2") is not None:
         return "pose", True
     return "heuristic", False
 
@@ -347,8 +354,227 @@ class PoseFeatureBackend:
         )
 
 
-def make_backend(mode: str) -> Any:
-    return PoseFeatureBackend() if str(mode).lower() == "pose" else HeuristicBackend()
+class Cv2PoseBackend:
+    """L1（无侧车）：cv2.dnn + `models/yolo11n-pose.onnx` 实推理。
+
+    与实时链路复用同一套检测/几何（`service.realtime._PoseDetector` +
+    `vision.geometry` + `vision.temporal.FallFilter`），零新增依赖。
+    真实上传视频因此能产出真实的 `fall_prob` / `keypoints_ok`。
+    """
+
+    mode = "pose"
+
+    def extract(
+        self,
+        video_path: Path,
+        start_ts_ms: int,
+        door_roi: Optional[List[int]],
+        step: int,
+        progress: Callable[[int, int], None],
+        deadline: float,
+        fps: Optional[float] = None,
+        frames_total: int = 0,
+        part_path: Optional[Path] = None,
+    ) -> FeatureResult:
+        try:
+            import cv2
+
+            from vision.config import load_config as load_vision_config
+            from vision.geometry import FallFeatures, Person, fall_features
+            from vision.temporal import FallFilter
+
+            from . import door as door_svc
+            from . import realtime as rt
+        except Exception as exc:  # noqa: BLE001
+            raise PoseUnavailable("姿态依赖不可用：%s" % type(exc).__name__)
+
+        model_path = rt._pose_model_path()
+        if model_path is None:
+            raise PoseUnavailable("缺少姿态权重 models/yolo11n-pose.onnx")
+        try:
+            detector = rt._PoseDetector(model_path)
+        except Exception as exc:  # noqa: BLE001
+            raise PoseUnavailable("姿态权重加载失败：%s" % type(exc).__name__)
+
+        capture = cv2.VideoCapture(str(video_path))
+        if not capture.isOpened():
+            raise FeatureDecodeError("视频无法解码")
+        vcfg = load_vision_config()
+        fall_filter = FallFilter(vcfg.fall)
+        rows: List[VisionOut] = []
+        index = 0
+        step_value = max(1, int(step))
+        last_count = 0
+        last_fall = 0.0
+        last_door = 0.0
+        last_crowded = 0.0
+        last_kpts_ok = False
+        count_window: deque = deque(maxlen=5)
+        kpts_rows: List[dict] = []
+        last_persons: List[list] = []
+        last_scores: List[float] = []
+        last_fall_persons: List[float] = []
+        last_door_persons: List[float] = []
+        try:
+            width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            fps_value = float(fps if fps else (capture.get(cv2.CAP_PROP_FPS) or 0.0))
+            if fps_value <= 0:
+                fps_value = 25.0
+            total = int(frames_total or capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            if width <= 0 or height <= 0:
+                raise FeatureDecodeError("视频尺寸无法读取")
+            # 姿态推理按 ~5 Hz 采样：600 s 长视频也能落在 600 s 任务预算内，
+            # 倒地 3 s 窗口仍有约 15 个样本，足够 FallFilter 投票。
+            sample_step = max(int(step_value), int(round(fps_value / 5.0)) or 1)
+            # 门区：客户端表单坐标优先；否则用首帧自动候选；都没有就标「未识别」
+            if door_roi:
+                _x1, _y1, _x2, _y2 = resolve_door_roi(door_roi, width, height)[0]
+                door = door_svc.parse_roi(
+                    "%.4f,%.4f,%.4f,%.4f"
+                    % (_x1 / width, _y1 / height, _x2 / width, _y2 / height)
+                )
+            else:
+                door = None
+            if door is None:
+                door = door_svc.UNIDENTIFIED
+            roi_source = "client" if door.source == door_svc.SOURCE_CONFIGURED else door.source
+            while True:
+                if time.monotonic() > float(deadline):
+                    raise UploadTimeout(rows, index)
+                ok, image = capture.read()
+                if not ok or image is None:
+                    break
+                ts = ts_of_frame(start_ts_ms, fps_value, index)
+                if index % sample_step == 0:
+                    if not door.identified and index <= 120:
+                        candidate = door_svc.detect_candidate(image)
+                        if candidate is not None:
+                            door = candidate
+                            roi_source = door.source
+                    boxes, kpts = detector.detect(image)
+                    # 人数去噪：丢掉过小的残框，再取最近 5 个采样帧的中位数（压住单帧漏检）
+                    min_area = 0.002 * float(width * height)
+                    valid_pairs = [
+                        (box, kp)
+                        for box, kp in zip(boxes, kpts)
+                        if float(box[2]) * float(box[3]) >= min_area
+                    ]
+                    count_window.append(min(PERSON_COUNT_MAX, len(valid_pairs)))
+                    ordered_counts = sorted(count_window)
+                    merged = FallFeatures()
+                    visible_best = 0
+                    door_best = 0.0
+                    area = 0.0
+                    frame_persons: List[list] = []
+                    frame_scores: List[float] = []
+                    frame_fall: List[float] = []
+                    frame_door: List[float] = []
+                    for box, kp in valid_pairs:
+                        person = Person(
+                            keypoints=kp,
+                            bbox=[box[0], box[1], box[0] + box[2], box[1] + box[3]],
+                        )
+                        feat = fall_features(person, vcfg.fall)
+                        merged.evaluable = merged.evaluable or feat.evaluable
+                        merged.suspect = merged.suspect or feat.suspect
+                        merged.crouch_like = merged.crouch_like or feat.crouch_like
+                        visible = int(sum(1 for point in kp if float(point[2]) > vcfg.fall.kpt_conf))
+                        visible_best = max(visible, visible_best)
+                        approach = door_svc.approach(box, door, width, height)
+                        door_best = max(door_best, approach)
+                        area += float(box[2]) * float(box[3])
+                        frame_persons.append(
+                            [
+                                [round(float(point[0]), 1), round(float(point[1]), 1), round(float(point[2]), 3)]
+                                for point in kp
+                            ]
+                        )
+                        confs = [float(point[2]) for point in kp if float(point[2]) > 0.3]
+                        frame_scores.append(round(sum(confs) / len(confs), 3) if confs else 0.0)
+                        frame_fall.append(round(float(rt._fall_metrics(box, kp)[0]), 3))
+                        frame_door.append(round(float(approach), 3) if door.identified else -1.0)
+                    last_persons = frame_persons
+                    last_scores = frame_scores
+                    last_fall_persons = frame_fall
+                    last_door_persons = frame_door
+                    last_count = int(ordered_counts[len(ordered_counts) // 2])
+                    last_fall = float(fall_filter.update(ts, merged))
+                    last_door = _clamp(door_best)
+                    last_crowded = _clamp((area / float(max(1, width * height))) / CROWDED_FG_FULL)
+                    last_kpts_ok = visible_best >= int(vcfg.fall.min_visible_kpts)
+                # 每帧都写一条关键点（未采样的帧沿用上一帧），供回放逐帧显示每个人
+                kpts_rows.append(
+                    {
+                        "frame": int(index),
+                        "ts": int(ts),
+                        "persons": last_persons,
+                        "scores": last_scores,
+                        "fall": last_fall_persons,
+                        "door": last_door_persons,
+                    }
+                )
+                rows.append(
+                    VisionOut(
+                        ts=ts,
+                        person_count=int(last_count),
+                        fall_prob=float(last_fall),
+                        door_approach=float(last_door),
+                        crowded=float(last_crowded),
+                        keypoints_ok=bool(last_kpts_ok),
+                    )
+                )
+                index += 1
+                if index % PROGRESS_EVERY == 0:
+                    progress(index, total or index)
+        finally:
+            capture.release()
+
+        if index == 0:
+            raise FeatureDecodeError("视频无法解码")
+        progress(index, total or index)
+        return FeatureResult(
+            rows=rows,
+            roi_source=str(roi_source),
+            low_conf_count=0,
+            mode=self.mode,
+            kpts_rows=kpts_rows,
+        )
+
+
+def stabilize_vision_counts(rows: List[VisionOut], hold_ms: int = 5000) -> List[VisionOut]:
+    """视频人数锁存：上升立即生效，下降需连续 hold_ms 低于当前值（与实时同口径）。"""
+    from .counting import CountStabilizer
+
+    stab = CountStabilizer(hold_ms=hold_ms)
+    stable: List[VisionOut] = []
+    for row in rows:
+        count = stab.update(row.person_count, row.ts)
+        if count == int(row.person_count):
+            stable.append(row)
+        else:
+            stable.append(
+                VisionOut(
+                    ts=int(row.ts),
+                    person_count=int(count),
+                    fall_prob=float(row.fall_prob),
+                    door_approach=float(row.door_approach),
+                    crowded=float(row.crowded),
+                    keypoints_ok=bool(row.keypoints_ok),
+                )
+            )
+    return stable
+
+
+def make_backend(mode: str, video_path: Optional[Path] = None) -> Any:
+    """`pose` 优先用侧车（合成/已导出关键点）；没有侧车就走 cv2.dnn 实推理。"""
+    if str(mode).lower() != "pose":
+        return HeuristicBackend()
+    if video_path is not None:
+        video = Path(video_path)
+        if video.with_name(video.stem + "_kpts.jsonl").is_file():
+            return PoseFeatureBackend()
+    return Cv2PoseBackend()
 
 
 def extract_rows(
@@ -363,9 +589,9 @@ def extract_rows(
     part_path: Optional[Path] = None,
 ) -> FeatureResult:
     """统一入口：L1 不可用自动降级 L2（只影响本件）。"""
-    backend = make_backend(mode)
+    backend = make_backend(mode, video_path)
     try:
-        return backend.extract(
+        result = backend.extract(
             video_path=video_path,
             start_ts_ms=start_ts_ms,
             door_roi=door_roi,
@@ -376,6 +602,16 @@ def extract_rows(
             frames_total=frames_total,
             part_path=part_path,
         )
+        if result.mode == "pose":
+            # 视频里的人数同样锁存：确定后不因单帧漏检跳变（与实时同口径）
+            result = FeatureResult(
+                rows=stabilize_vision_counts(result.rows),
+                roi_source=result.roi_source,
+                low_conf_count=result.low_conf_count,
+                mode=result.mode,
+                kpts_rows=result.kpts_rows,
+            )
+        return result
     except (PoseUnavailable, ValueError) as exc:
         if backend.mode != "pose":
             raise

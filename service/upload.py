@@ -1056,6 +1056,15 @@ def delete_item(
             if existed:
                 source.unlink()
             deleted[SOURCE_NAME] = bool(existed)
+            # 关键：默认删除也要把 manifest 摘掉，否则 /upload/items 与配额仍会把它列出来
+            # （派生数据 vision.json / decisions.json 仍保留在目录里，供追溯）
+            manifest = target_dir / MANIFEST_NAME
+            if manifest.exists():
+                try:
+                    manifest.unlink()
+                    deleted[MANIFEST_NAME] = True
+                except OSError:
+                    deleted[MANIFEST_NAME] = False
             deleted[VISION_NAME] = False
     except OSError as exc:
         raise UploadError(409, "UP_DELETE_FAILED", "删除失败，请稍后重试", reason=type(exc).__name__)

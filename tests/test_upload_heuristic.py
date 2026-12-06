@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 
 import service.upload as up  # noqa: E402
 import service.upload_features as feat  # noqa: E402
+from common.schema import VisionOut  # noqa: E402
 from model.eval import load_vision_sequence  # noqa: E402
 from tests.upload_helpers import make_video  # noqa: E402
 
@@ -93,6 +94,28 @@ class TestUploadHeuristic(unittest.TestCase):
         mode, ok = feat.detect_feature_mode(self.base)
         self.assertEqual(mode, "heuristic")
         self.assertFalse(ok)
+
+    def test_detect_feature_mode_pose_with_cv2_onnx(self):
+        models = self.base / "models"
+        models.mkdir(parents=True, exist_ok=True)
+        (models / "yolo11n-pose.onnx").write_bytes(b"dummy-onnx")
+        mode, ok = feat.detect_feature_mode(self.base)
+        self.assertEqual(mode, "pose")
+        self.assertTrue(ok)
+
+    def test_stabilize_counts_latches_then_drops_after_hold(self):
+        def row(ts, count):
+            return VisionOut(
+                ts=ts, person_count=count, fall_prob=0.0,
+                door_approach=0.0, crowded=0.0, keypoints_ok=True,
+            )
+
+        rows = [row(1000, 2), row(2000, 1), row(3000, 1), row(4000, 1)]
+        stable = feat.stabilize_vision_counts(rows)
+        self.assertEqual([item.person_count for item in stable], [2, 2, 2, 2])
+        # 连续低于当前值满 5 秒才下调
+        stable = feat.stabilize_vision_counts(rows + [row(7000, 1)])
+        self.assertEqual(stable[-1].person_count, 1)
 
 
 if __name__ == "__main__":

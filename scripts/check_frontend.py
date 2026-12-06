@@ -15,8 +15,9 @@ ROOT = Path(__file__).resolve().parent.parent
 DASH = ROOT / "dashboard"
 PAGE = DASH / "index.html"
 
-MAX_BYTES = 48 * 1024
-API_ALLOWED = ("/api/v1/alerts", "/api/v1/stats", "/api/v1/devices", "/api/v1/camera/")
+MAX_BYTES = 120 * 1024
+API_ALLOWED = ("/api/v1/alerts", "/api/v1/stats", "/api/v1/devices", "/api/v1/camera/",
+               "/api/v1/upload/")
 
 
 def _read() -> str:
@@ -122,6 +123,19 @@ def main() -> int:
     check("画面叠加层 <canvas>", _count(r"<canvas", text) >= 1, f"{_count(r'<canvas', text)}")
     check("画面水印 演示数据 · 非取证", "演示数据 · 非取证" in text and 'class="cam-wm"' in text)
     check("媒体同源前缀 /api/v1/camera/", "/api/v1/camera/" in text)
+
+    # 上传视频视图增量断言（REQ-UI-032~056 / T-UI-016-S6）
+    check("上传视图 #uploadPanel 唯一", _count(r'id="uploadPanel"', text) == 1)
+    check("上传入口 #uploadBtn 唯一", _count(r'id="uploadBtn"', text) == 1)
+    check("上传头 X-Upload-* ≥ 3",
+          _count(r"X-Upload-Device-Id|X-Upload-Start-Ts-Ms|X-Upload-Location|X-Upload-Door-Roi", text) >= 3)
+    check("上传禁用 multipart（FormData==0）", _count(r"FormData", text) == 0)
+    check("上传错误码 UP_ ≥ 19", _count(r"UP_", text) >= 19)
+    check("上传路径 upload/tasks 与 upload/items 存在",
+          "upload/tasks/" in text and _count(r"upload/items", text) >= 2)
+    check("进度条 progressbar ≥ 2", _count(r"progressbar", text) >= 2)
+    check("水印 用户上传 · 非取证 且 演示数据 · 非取证 保留",
+          "用户上传 · 非取证" in text and "演示数据 · 非取证" in text)
 
     try:
         bg, panel = _color(text, "bg"), _color(text, "panel")

@@ -60,6 +60,9 @@
   .grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 14px; flex: 1; min-height: 0; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
            display: flex; flex-direction: column; min-height: 0; }
+  /* hidden 必须真正不参与布局/命中：.panel 的 display:flex 会覆盖浏览器默认的 [hidden]{display:none}，
+     否则关闭后的上传面板会透明地盖住现场画面，导致「标定门区」「点画面」都点不到。 */
+  [hidden] { display: none !important; }
   .panel-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px;
                 border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   .muted { color: var(--muted); font-size: 13px; }
@@ -104,6 +107,15 @@
   .ack:disabled { opacity: .65; cursor: progress; }
 
   .devices { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .lm-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px 14px; }
+  .lm-item { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .lm-item span { display: block; font-size: 12px; color: var(--muted); }
+  .lm-item b { display: block; font-size: 19px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+  .lm-item b.hot { color: var(--u3); }
+  .lm-item b.warn { color: var(--u2); }
+  .lm-persons { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 4px; }
+  .lm-person { font-size: 12.5px; color: var(--muted); }
+  .lm-person b { color: var(--text); font-weight: 600; }
   .dev { display: flex; align-items: center; gap: 10px; padding: 10px 12px;
          background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
   .dev .name { font-family: Consolas, monospace; font-size: 13.5px; }
@@ -128,6 +140,17 @@
     body { height: 100vh; overflow: hidden; }
     .list, .devices { overflow: auto; }
     .grid { min-height: 0; }
+  }
+
+  /* 全屏投屏：解除「一屏锁定」，内容超出时可整页滚动，避免主体被裁且无法滚动 */
+  html:fullscreen, html:-webkit-full-screen { overflow: auto; }
+  html:fullscreen body, html:-webkit-full-screen body {
+    height: auto; min-height: 100vh; overflow: visible;
+  }
+  html:fullscreen .grid, html:-webkit-full-screen .grid { flex: 1 0 auto; }
+  html:fullscreen .list, html:fullscreen .devices,
+  html:-webkit-full-screen .list, html:-webkit-full-screen .devices {
+    overflow: visible; max-height: none;
   }
   @media (max-width: 1199px) {
     .grid { grid-template-columns: minmax(0, 1fr); }
@@ -157,6 +180,7 @@
   .cam-state.on { color: var(--ok); border-color: #245138; }
   .cam-state.warn { color: var(--u1); border-color: var(--warn-line); background: var(--warn-bg); }
   .cam-state.off { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
+  #camModeBtn.mode-live { color: var(--ok); border-color: #245138; }
   .cam-media { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #070b10; overflow: hidden; }
   @supports not (aspect-ratio: 16 / 9) { .cam-media { height: 0; padding-top: 56.25%; } }
   .cam-media video, .cam-media canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
@@ -180,6 +204,50 @@
     .cam-media { max-height: 200px; }
     .cam-sel { max-width: 100%; }
   }
+
+  /* === UP style === */
+  .upload-panel { margin-top: 4px; }
+  .upload-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                 gap: 14px; padding: 14px 16px; align-items: start; }
+  .upload-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  .upload-form label { font-size: 13px; color: var(--muted); }
+  .upload-form input, .upload-form summary {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 10px; font-family: inherit; font-size: 14px; }
+  .upload-form details { border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px 8px; }
+  .upload-form summary { cursor: pointer; border: none; background: transparent; color: var(--muted);
+                         list-style: none; display: flex; align-items: center; }
+  .upload-panel button, .upload-panel input, .upload-panel summary, .upload-panel select { min-height: 44px; }
+  .upload-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
+  .up-hint { font-size: 12px; color: var(--muted); }
+  .up-invalid { color: var(--u3); font-size: 13px; border: 1px solid #6a2a2a; background: #2a1515;
+                border-radius: 8px; padding: 8px 10px; }
+  .upload-progress { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .up-stage { font-size: 15px; }
+  .up-prog-label { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .up-bar { position: relative; height: 12px; background: var(--panel-2); border: 1px solid var(--line);
+            border-radius: 999px; overflow: hidden; }
+  .up-fill { display: block; height: 100%; width: 0%; background: var(--u2); transition: width .2s linear; }
+  .upload-result { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 10px;
+                   padding: 10px 12px; background: var(--panel-2); font-size: 13px;
+                   display: flex; flex-direction: column; gap: 6px; }
+  .upload-result.ok { border-color: #245138; }
+  .upload-result.err { border-color: #6a2a2a; }
+  .upload-list { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; }
+  .up-list-head { display: flex; align-items: center; gap: 10px; }
+  .up-list-head .link-btn { margin-left: auto; }
+  .up-items { display: flex; flex-direction: column; gap: 8px; }
+  .up-item { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
+             border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+             background: var(--panel-2); font-size: 12.5px; }
+  .up-item .up-name { font-family: Consolas, monospace; }
+  .up-item .up-st { border: 1px solid currentColor; border-radius: 6px; padding: 1px 7px; }
+  .up-item .up-act { margin-left: auto; display: flex; gap: 8px; }
+  .up-item .up-del.confirming { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
+  @media (max-width: 768px) {
+    .upload-body { grid-template-columns: 1fr; }
+    .upload-actions .ack, .upload-actions .link-btn, #upRefreshList { width: 100%; }
+  }
 </style>
 </head>
 <body>
@@ -196,6 +264,7 @@
     </span>
     <span id="clock" class="clock" aria-label="当前时间">--:--:--</span>
     <button id="fsBtn" type="button" class="link-btn" aria-label="切换全屏显示">全屏</button>
+    <button id="uploadBtn" type="button" class="link-btn" aria-label="打开上传视频视图">上传视频</button>
   </div>
 </header>
 
@@ -203,7 +272,6 @@
   <article class="card"><div class="label">今日告警</div><div class="value" id="cToday">–</div><div class="hint">今日累计</div></article>
   <article class="card primary"><div class="label">未处理</div><div class="value" id="cActive">–</div><div class="hint">需要处置</div></article>
   <article class="card"><div class="label">平均响应</div><div class="value"><span id="cAck">–</span><span class="unit">秒</span></div><div class="hint">已处置告警</div></article>
-  <article class="card"><div class="label">设备在线</div><div class="value" id="cDev">–</div><div class="hint">在线 / 总数</div></article>
 </section>
 
 <section class="statusbar" aria-label="系统状态">
@@ -233,12 +301,14 @@
           <option value="auto">跟随告警</option>
         </select>
         <span id="camState" class="cam-state">加载中…</span>
+        <button id="doorBtn" type="button" class="link-btn" aria-pressed="false" aria-label="标定实时画面的门区">标定门区</button>
+        <button id="camModeBtn" type="button" class="link-btn" aria-pressed="false" aria-label="切换实时摄像头与演示画面，当前：演示画面">演示画面</button>
       </div>
       <div class="cam-media" id="camMark">
         <video id="camVideo" muted playsinline preload="metadata" loop></video>
         <canvas id="camOverlay" role="img" aria-label="现场画面：暂无"></canvas>
         <div class="cam-badge" id="camBadge">—</div>
-        <div class="cam-wm">演示数据 · 非取证</div>
+        <div class="cam-wm" id="camWm">演示数据 · 非取证</div>
       </div>
       <div class="cam-ctrl">
         <button id="camPlay" type="button" class="link-btn" aria-label="播放或暂停画面">播放</button>
@@ -248,12 +318,83 @@
       <div id="camMsg" class="cam-msg" role="note"></div>
     </section>
 
-    <section class="panel" aria-label="设备状态">
-      <div class="panel-head"><h2>设备心跳</h2><span id="devMeta" class="muted"></span></div>
-      <div id="devices" class="devices"><div class="empty">正在加载…</div></div>
+    <section class="panel" aria-label="实时指标">
+      <div class="panel-head"><h2>实时指标</h2><span id="lmSrc" class="muted">—</span></div>
+      <div class="lm-grid">
+        <div class="lm-item"><span>人数</span><b id="lmPersons">—</b></div>
+        <div class="lm-item"><span>倒地</span><b id="lmFall">—</b></div>
+        <div class="lm-item"><span>靠近门</span><b id="lmDoor">—</b></div>
+        <div class="lm-item"><span>停留</span><b id="lmDwell">—</b></div>
+        <div class="lm-item"><span>门区</span><b id="lmDoorState">—</b></div>
+        <div class="lm-item"><span>画面</span><b id="lmState">—</b></div>
+      </div>
+      <div id="lmPersons" class="lm-persons" hidden></div>
+      <div id="lmHint" class="up-hint">切到「实时画面」后按每秒刷新；演示/上传视频按当前帧给出数值。</div>
     </section>
   </div>
 </div>
+
+<section id="uploadPanel" class="panel upload-panel" aria-label="上传视频" hidden>
+  <div class="panel-head">
+    <h2>上传视频判困</h2>
+    <span class="muted">仅支持 MP4 · 按录制时间入库 · 非取证</span>
+    <button id="upClose" type="button" class="link-btn" aria-label="关闭上传视频视图">关闭</button>
+  </div>
+  <div class="upload-body">
+    <form id="upForm" class="upload-form" novalidate>
+      <label for="upFile">视频文件（MP4）</label>
+      <input type="file" id="upFile" accept="video/mp4,.mp4" />
+      <div id="upFileMeta" class="up-hint">未选择文件</div>
+
+      <label for="upDevice">设备编号</label>
+      <input type="text" id="upDevice" maxlength="24" placeholder="例：ELEV-3F-001" autocomplete="off" />
+      <div class="up-hint">不要使用演示设备 ELEV-DEMO-001</div>
+
+      <label for="upStart">录制时间（不是现在）</label>
+      <input type="datetime-local" id="upStart" step="1" />
+      <div id="upStartMsHint" class="up-hint">未填写 · 默认取自文件修改时间，可修改</div>
+
+      <label for="upFloor">楼层（可选）</label>
+      <input type="text" id="upFloor" maxlength="8" placeholder="例：3F；留空为未知楼层" autocomplete="off" />
+
+      <details id="upAdv">
+        <summary>高级：门区坐标（可选）</summary>
+        <label for="upRoi">门区 x1,y1,x2,y2</label>
+        <input type="text" id="upRoi" inputmode="numeric" placeholder="例：400,300,900,650" autocomplete="off" />
+      </details>
+      <div class="up-hint">未填门区时按画面下部 1/3 推断</div>
+
+      <div id="upInvalid" class="up-invalid" role="alert" aria-live="assertive" hidden></div>
+
+      <div class="upload-actions">
+        <button id="upSubmit" type="submit" class="ack" disabled>上传并处理</button>
+        <button id="upCancel" type="button" class="link-btn" disabled>取消</button>
+      </div>
+    </form>
+
+    <section id="upProgress" class="upload-progress" aria-label="上传与处理进度">
+      <div id="upStateText" class="up-stage" role="status" aria-live="polite">等待上传</div>
+      <div class="up-prog-label">传输进度</div>
+      <div id="upTransBar" class="up-bar" role="progressbar" aria-label="传输进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="未开始"><span id="upTransFill" class="up-fill"></span></div>
+      <div id="upTransText" class="up-hint">未开始</div>
+      <div class="up-prog-label">处理进度</div>
+      <div id="upProcBar" class="up-bar" role="progressbar" aria-label="处理进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="未开始"><span id="upProcFill" class="up-fill"></span></div>
+      <div id="upProcText" class="up-hint">未开始</div>
+      <div id="upProcDetail" class="up-hint"></div>
+    </section>
+
+    <section id="upResult" class="upload-result" aria-label="处理结果" hidden></section>
+
+    <section id="upList" class="upload-list" aria-label="上传记录">
+      <div class="up-list-head">
+        <span id="upQuota" class="up-hint">配额加载中…</span>
+        <button id="upRefreshList" type="button" class="link-btn" aria-label="刷新上传记录">刷新</button>
+      </div>
+      <div id="upListBody" class="up-items"><div class="empty">暂无上传记录</div></div>
+    </section>
+  </div>
+  <div id="upLive" class="sr-only" role="status" aria-live="polite"></div>
+</section>
 
 <footer>
   <span class="legend"><span aria-hidden="true" style="color:var(--u0)">●</span>0 正常</span>
@@ -295,14 +436,11 @@ const POLL_MAX_MS = 15000;
 
 const $ = (id) => document.getElementById(id);
 const listEl = $("list");
-const devEl = $("devices");
 
 let currentStatus = "active";
 let nodesById = new Map();
-let devNodes = new Map();
 let lastIds = new Set();
 let listEmpty = null;
-let devEmpty = null;
 let connState = "init";
 let lastOkAt = 0;
 let failCount = 0;
@@ -311,6 +449,100 @@ let nextPollAt = 0;
 let alertCache = new Map();
 
 function toText(el, value) { el.textContent = String(value); }
+
+function lmSet(id, text, cls) {
+  const el = $(id);
+  if (!el) return;
+  el.textContent = String(text);
+  el.classList.toggle("hot", cls === "hot");
+  el.classList.toggle("warn", cls === "warn");
+}
+
+function lmUpdateLive(d) {
+  lmSet("lmSrc", "实时摄像头");
+  lmUpdatePersons(null);
+  lmSet("lmPersons", d.person_count == null ? "—" : d.person_count);
+  const fp = Math.round((d.fall_prob || 0) * 100);
+  lmSet("lmFall", d.fall ? ("是 " + fp + "%") : ("否 " + fp + "%"), d.fall ? "hot" : "");
+  const doorKnown = d.door_roi && d.door_roi !== "unidentified";
+  const dp = doorKnown ? Math.round((d.door_approach || 0) * 100) : null;
+  lmSet("lmDoor", dp == null ? "—" : dp + "%", dp != null && dp >= 60 ? "warn" : "");
+  lmSet("lmDwell", Math.round((d.dwell_live_sec || 0) * 10) / 10 + " s");
+  lmSet("lmDoorState", d.door_roi === "configured" ? "已标定" : (d.door_roi === "auto" ? "自动" : "未识别"));
+  lmSet("lmState", d.state === "LIVE" ? "实时" : (d.state || "—"));
+}
+
+let lmVideoKey = "", lmVideoCount = null;
+
+function lmUpdateVision(v, label) {
+  const key = (camSource && camSource.source_id) || label || "";
+  if (key !== lmVideoKey) { lmVideoKey = key; lmVideoCount = null; }
+  const raw = v && v.person_count != null ? v.person_count : null;
+  // 视频里的人数同样锁存：同一段视频内只增不减（“确定了就不要变”）
+  if (raw != null && (lmVideoCount == null || raw > lmVideoCount)) lmVideoCount = raw;
+  lmSet("lmSrc", label || "视频回放");
+  lmSet("lmPersons", lmVideoCount == null ? "—" : lmVideoCount);
+  const fp = v && v.fall_prob != null ? Math.round(v.fall_prob * 100) : null;
+  lmSet("lmFall", fp == null ? "—" : ((fp >= 70 ? "是 " : "否 ") + fp + "%"), fp != null && fp >= 70 ? "hot" : "");
+  const dp = v && v.door_approach != null ? Math.round(v.door_approach * 100) : null;
+  lmSet("lmDoor", dp == null ? "—" : dp + "%", dp != null && dp >= 60 ? "warn" : "");
+  lmSet("lmDwell", "—");
+  lmSet("lmDoorState", "—");
+  lmSet("lmState", "回放");
+}
+
+function lmUpdatePersons(frame) {
+  const box = $("lmPersons");
+  if (!box) return;
+  const people = (frame && frame.persons) || [];
+  const W = camSource ? Number(camSource.width) : 0;
+  const H = camSource ? Number(camSource.height) : 0;
+  clearChildren(box);
+  if (!people.length) { box.hidden = true; return; }
+  box.hidden = false;
+  people.forEach((person, index) => {
+    const b = (person && person.bbox) || [0, 0, 0, 0];
+    const cx = (Number(b[0]) + Number(b[2])) / 2;
+    const cy = (Number(b[1]) + Number(b[3])) / 2;
+    let zone = "画面";
+    if (W > 0 && H > 0) {
+      const xPart = cx < W / 3 ? "左侧" : (cx < W * 2 / 3 ? "中间" : "右侧");
+      const yPart = cy < H / 3 ? "上部" : (cy < H * 2 / 3 ? "中部" : "下部");
+      zone = xPart + "·" + yPart;
+    }
+    // 单人时用帧级 fall_prob（含 3 秒时序），多人时用各自的关键点几何
+    const frameFall = frame && frame.vision && frame.vision.fall_prob != null
+      ? Number(frame.vision.fall_prob) : NaN;
+    const fallClue = (people.length === 1 && Number.isFinite(frameFall))
+      ? frameFall : Number(person && person.fall);
+    const doorClue = Number(person && person.door);
+    const kp = (person && person.keypoints) || [];
+    const mid = (a, c) => (kp[a] && kp[c] && kp[a][2] > 0.3 && kp[c][2] > 0.3)
+      ? [(kp[a][0] + kp[c][0]) / 2, (kp[a][1] + kp[c][1]) / 2] : null;
+    const shoulder = mid(5, 6), hip = mid(11, 12);
+    let posture = "";
+    if (Number.isFinite(fallClue)) {
+      posture = fallClue >= 0.5 ? " · 疑似倒地" : " · 站立";
+    } else if (shoulder && hip) {
+      const angle = Math.abs(Math.atan2(hip[0] - shoulder[0], hip[1] - shoulder[1]) * 180 / Math.PI);
+      posture = angle >= 65 ? " · 疑似倒地" : " · 站立";
+    }
+    const nearDoor = Number.isFinite(doorClue) && person.door !== undefined && doorClue >= 0
+      ? " · 靠门 " + Math.round(doorClue * 100) + "%" : "";
+    const row = document.createElement("div");
+    row.className = "lm-person";
+    row.textContent = "第 " + (index + 1) + " 人 · " + zone + posture + nearDoor;
+    box.appendChild(row);
+  });
+}
+
+function lmClear(label) {
+  lmSet("lmSrc", label || "—");
+  for (const id of ["lmFall", "lmDoor", "lmDwell", "lmDoorState", "lmState"]) {
+    lmSet(id, "—");
+  }
+  lmUpdatePersons(null);
+}
 
 function fmtClock(ms) {
   const d = new Date(ms);
@@ -351,7 +583,6 @@ function renderStats(s) {
   toText($("cToday"), s.today_total ?? 0);
   toText($("cActive"), s.active_count ?? 0);
   toText($("cAck"), s.avg_ack_seconds ?? 0);
-  toText($("cDev"), (s.devices_online ?? 0) + " / " + (s.devices_total ?? 0));
   toText($("tDb"), "数据层：" + (s.db_mode === "rds" ? "华为云 RDS" : "SQLite 兜底"));
   toText($("tCache"), "缓存层：" + (s.cache_mode === "redis" ? "华为云 Redis" : "内存兜底"));
   const dbFallback = s.db_mode !== "rds";
@@ -359,14 +590,6 @@ function renderStats(s) {
   $("tDb").classList.toggle("warn", dbFallback);
   $("tCache").classList.toggle("warn", cacheFallback);
   $("tDegraded").hidden = !(dbFallback && cacheFallback);
-}
-
-function renderDeviceOffline(items) {
-  const off = items.filter((d) => !d.online);
-  const el = $("tOffline");
-  if (!off.length) { el.hidden = true; return; }
-  el.hidden = false;
-  toText(el, off.length + " 台设备离线：" + off.map((d) => d.device_id).join("、"));
 }
 
 function clearChildren(el) {
@@ -383,18 +606,6 @@ function ensureListEmpty(text) {
 
 function clearListEmpty() {
   if (listEmpty) { listEmpty.remove(); listEmpty = null; }
-}
-
-function ensureDevEmpty(text) {
-  if (devEmpty) { devEmpty.textContent = text; return; }
-  devEmpty = document.createElement("div");
-  devEmpty.className = "empty";
-  devEmpty.textContent = text;
-  devEl.appendChild(devEmpty);
-}
-
-function clearDevEmpty() {
-  if (devEmpty) { devEmpty.remove(); devEmpty = null; }
 }
 
 function setReasonText(box, reasons) {
@@ -575,47 +786,6 @@ function renderAlerts(items) {
   toText($("listMeta"), sorted.length + " 条");
 }
 
-function renderDevices(items) {
-  const seen = new Set();
-  if (!items.length) {
-    for (const node of devNodes.values()) node.remove();
-    devNodes.clear();
-    ensureDevEmpty("暂无设备心跳");
-    toText($("devMeta"), "0 台");
-    return;
-  }
-  clearDevEmpty();
-  for (const d of items) {
-    const key = String(d.device_id || "未知");
-    seen.add(key);
-    let node = devNodes.get(key);
-    if (!node) {
-      node = document.createElement("div");
-      node.className = "dev";
-      const name = document.createElement("span");
-      name.className = "name";
-      const state = document.createElement("span");
-      state.className = "state";
-      const seenEl = document.createElement("span");
-      seenEl.className = "seen";
-      node.append(name, state, seenEl);
-      node.__parts = { name, state, seenEl };
-      devNodes.set(key, node);
-    }
-    node.classList.toggle("online", Boolean(d.online));
-    node.classList.toggle("offline", !d.online);
-    toText(node.__parts.name, key);
-    toText(node.__parts.state, d.online ? "在线" : "离线");
-    const ts = d.last_seen || d.last_seen_ts || d.last_seen_ms || d.last_ts;
-    toText(node.__parts.seenEl, ts ? relTime(ts) : "心跳未知");
-    devEl.appendChild(node);
-  }
-  for (const [key, node] of devNodes) {
-    if (!seen.has(key)) { node.remove(); devNodes.delete(key); }
-  }
-  toText($("devMeta"), items.length + " 台");
-}
-
 function setStatusTab(status) {
   currentStatus = status;
   for (const btn of document.querySelectorAll("[role=tab]")) {
@@ -623,8 +793,6 @@ function setStatusTab(status) {
   }
   for (const node of nodesById.values()) node.remove();
   nodesById.clear();
-  for (const node of devNodes.values()) node.remove();
-  devNodes.clear();
   lastIds.clear();
   clearListEmpty();
   ensureListEmpty("正在加载…");
@@ -689,10 +857,9 @@ async function getJson(url) {
 }
 
 async function refresh() {
-  const [alertsRes, statsRes, devicesRes] = await Promise.allSettled([
+  const [alertsRes, statsRes] = await Promise.allSettled([
     getJson(API.alerts(currentStatus)),
-    getJson(API.stats()),
-    getJson(API.devices())
+    getJson(API.stats())
   ]);
 
   let okCount = 0;
@@ -704,14 +871,8 @@ async function refresh() {
     renderStats(statsRes.value);
     okCount += 1;
   }
-  if (devicesRes.status === "fulfilled") {
-    const items = devicesRes.value.items || [];
-    renderDevices(items);
-    renderDeviceOffline(items);
-    okCount += 1;
-  }
 
-  if (okCount === 3) {
+  if (okCount === 2) {
     lastOkAt = Date.now();
     failCount = 0;
     currentInterval = POLL_OK_MS;
@@ -744,8 +905,10 @@ document.addEventListener("visibilitychange", () => {
     nextPollAt = 0;
     refresh();
     if (typeof camResume === "function") camResume();
+    if (typeof upResume === "function") upResume();
   } else if (typeof camPause === "function") {
     camPause();
+    if (typeof upPause === "function") upPause();
   }
 });
 
@@ -885,6 +1048,7 @@ function camBadgeText(frame) {
 function camDraw() {
   window.requestAnimationFrame(camDraw);
   if (!CAM_ON || !camSource || document.hidden) return;
+  if (RT_ON) return;
   const now = performance.now();
   if (now - camDrawAt < 1000 / CAM_OVERLAY_FPS) return;
   if (camVideo.readyState < 2) return;
@@ -1068,8 +1232,14 @@ function camRetryLater() {
   camRetryTimer = setTimeout(() => { if (camSource) camLoadSource(camSource.source_id); }, delay);
 }
 function camLoop() {
-  if (!CAM_ON || !camSource) return;
+  if (!CAM_ON) return;
   const now = Date.now();
+  if (RT_ON) {
+    // 实时指标按 1s 刷新（与人眼可读的“实时值”对齐；/camera/live 只是内存快照，开销很小）
+    if (now - rtRefreshAt >= 1000) { rtRefreshAt = now; rtRefresh(); }
+    return;
+  }
+  if (!camSource) return;
   if (!document.hidden && (camState === "PLAYING" || camState === "STALLED")) {
     if (camVideo.currentTime !== camLastTime) {
       camLastTime = camVideo.currentTime;
@@ -1081,7 +1251,10 @@ function camLoop() {
   }
   if (camState === "PLAYING" || camState === "STALLED" || camState === "PAUSED") {
     camText(camTimeEl, camClock(camVideo.currentTime) + " / " + camClock(camDur()));
-    camText(camBadge, camBadgeText(camCurFrame()));
+    const curFrame = camCurFrame();
+    camText(camBadge, camBadgeText(curFrame));
+    lmUpdateVision(curFrame && curFrame.vision, camInfo.eventType ? "演示/上传回放" : "画面回放");
+    lmUpdatePersons(curFrame);
   }
   if (camState === "PLAYING" && now - camKptsAt >= CAM_KPTS_MS) { camKptsAt = now; camFetchKpts(); }
   if (now - camSessionAt >= CAM_SESSION_POLL_MS) { camSessionAt = now; camHeartbeat(); }
@@ -1168,7 +1341,860 @@ if (CAM_ON) {
   setInterval(camLoop, 1000);
   window.requestAnimationFrame(camDraw);
 }
+// === RT-实时摄像头（L0）===
+let RT_ON = false, rtTimer = 0, rtFail = 0, rtInfo = null;
+let rtUserMode = "demo", rtRefreshAt = 0;
+let rtDoorCal = false, rtDoorPts = [], rtHintShown = false;
+const camWmEl = $("camWm"), camModeBtn = $("camModeBtn"), doorBtn = $("doorBtn");
+
+function rtViewport(iw, ih) {
+  const w = camCanvas.clientWidth, h = camCanvas.clientHeight;
+  const scale = Math.min(w / iw, h / ih);
+  const dw = iw * scale, dh = ih * scale;
+  return { w: w, h: h, scale: scale, dw: dw, dh: dh, offX: (w - dw) / 2, offY: (h - dh) / 2 };
+}
+
+function rtDrawDoor(ctx, iw, ih) {
+  const vp = rtViewport(iw, ih);
+  const box = rtInfo && rtInfo.door_box;
+  if (box) {
+    const x = vp.offX + box[0] * vp.dw, y = vp.offY + box[1] * vp.dh;
+    const bw = (box[2] - box[0]) * vp.dw, bh = (box[3] - box[1]) * vp.dh;
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#4fd1c5";
+    ctx.strokeRect(x, y, bw, bh);
+    ctx.setLineDash([]);
+    const label = rtInfo.door_roi === "auto" ? "门区·自动" : "门区";
+    ctx.fillStyle = "rgba(0,0,0,.55)";
+    ctx.fillRect(x, Math.max(0, y - 16), 60, 16);
+    ctx.fillStyle = "#4fd1c5";
+    ctx.font = "12px sans-serif";
+    ctx.fillText(label, x + 4, Math.max(12, y - 4));
+    ctx.restore();
+  }
+  if (rtDoorPts.length) {
+    ctx.save();
+    ctx.strokeStyle = "#f6ad55";
+    ctx.lineWidth = 2;
+    for (const pt of rtDoorPts) {
+      const px = vp.offX + pt[0] * vp.dw, py = vp.offY + pt[1] * vp.dh;
+      ctx.beginPath();
+      ctx.moveTo(px - 8, py); ctx.lineTo(px + 8, py);
+      ctx.moveTo(px, py - 8); ctx.lineTo(px, py + 8);
+      ctx.stroke();
+    }
+    if (rtDoorPts.length === 2) {
+      const a = rtDoorPts[0], b = rtDoorPts[1];
+      const x = vp.offX + Math.min(a[0], b[0]) * vp.dw;
+      const y = vp.offY + Math.min(a[1], b[1]) * vp.dh;
+      const bw = Math.abs(a[0] - b[0]) * vp.dw, bh = Math.abs(a[1] - b[1]) * vp.dh;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(x, y, bw, bh);
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+}
+
+function rtFitDraw(img) {
+  const ctx = camCanvas.getContext("2d");
+  const w = camCanvas.clientWidth, h = camCanvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (camCanvas.width !== Math.round(w * dpr) || camCanvas.height !== Math.round(h * dpr)) {
+    camCanvas.width = Math.round(w * dpr);
+    camCanvas.height = Math.round(h * dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const iw = img.naturalWidth || 4, ih = img.naturalHeight || 3;
+  const scale = Math.min(w / iw, h / ih);
+  const dw = iw * scale, dh = ih * scale;
+  ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  if (rtInfo) rtDrawDoor(ctx, iw, ih);
+}
+
+function rtUpdateDoorBtn() {
+  if (!doorBtn) return;
+  doorBtn.setAttribute("aria-pressed", rtDoorCal ? "true" : "false");
+  doorBtn.classList.toggle("mode-live", rtDoorCal);
+  doorBtn.textContent = rtDoorCal ? "取消标定" : "标定门区";
+  if (camMark) camMark.style.cursor = rtDoorCal ? "crosshair" : "";
+}
+
+function rtCanvasPoint(ev) {
+  if (!rtInfo || !rtInfo.width || !rtInfo.height) return null;
+  const rect = camCanvas.getBoundingClientRect();
+  const vp = rtViewport(rtInfo.width, rtInfo.height);
+  const cx = ev.clientX - rect.left, cy = ev.clientY - rect.top;
+  if (cx < vp.offX || cy < vp.offY || cx > vp.offX + vp.dw || cy > vp.offY + vp.dh) return null;
+  return [(cx - vp.offX) / vp.dw, (cy - vp.offY) / vp.dh];
+}
+
+if (doorBtn) {
+  doorBtn.addEventListener("click", () => {
+    if (!RT_ON) { camText(camMsgEl, "先切到「实时画面」再标定门区"); return; }
+    rtDoorCal = !rtDoorCal;
+    rtDoorPts = [];
+    camText(camMsgEl, rtDoorCal ? "标定门区：在画面上点门框的左上角与右下角（Esc 取消）" : "");
+    rtUpdateDoorBtn();
+  });
+}
+
+if (camMark) {
+  camMark.addEventListener("click", (ev) => {
+    if (!rtDoorCal) return;
+    const pt = rtCanvasPoint(ev);
+    if (!pt) return;
+    rtDoorPts.push(pt);
+    if (rtDoorPts.length === 1) {
+      camText(camMsgEl, "已选第 1 个角点，请点门的对角");
+      return;
+    }
+    if (rtDoorPts.length < 2) return;
+    camText(camMsgEl, "正在保存门区…");
+    const body = { x1: rtDoorPts[0][0], y1: rtDoorPts[0][1], x2: rtDoorPts[1][0], y2: rtDoorPts[1][1] };
+    fetch("/api/v1/camera/door", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+    })
+      .then((r) => r.json().then((b) => ({ ok: r.ok, body: b })))
+      .then((res) => {
+        if (res.ok) {
+          if (rtInfo) {
+            rtInfo.door_roi = res.body.door_roi;
+            rtInfo.door_box = res.body.door_box;
+            rtInfo.door_conf = res.body.confidence;
+          }
+          camText(camMsgEl, "门区已标定");
+        } else {
+          camText(camMsgEl, "门区标定失败：" + ((res.body && res.body.detail && res.body.detail.message) || "坐标不合法"));
+        }
+      })
+      .catch(() => camText(camMsgEl, "门区标定失败"))
+      .then(() => { rtDoorCal = false; rtDoorPts = []; rtUpdateDoorBtn(); });
+  });
+}
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && rtDoorCal) {
+    rtDoorCal = false;
+    rtDoorPts = [];
+    camText(camMsgEl, "");
+    rtUpdateDoorBtn();
+  }
+});
+
+function rtLoop() {
+  if (!RT_ON) return;
+  const img = new Image();
+  img.onload = () => { rtFail = 0; rtFitDraw(img); };
+  img.onerror = () => {
+    rtFail += 1;
+    if (rtFail >= 5) camSetState("OFFLINE", "画面中断 · 重连中");
+  };
+  const sid = (rtInfo && rtInfo.source_id) || "rt_main";
+  img.src = "/api/v1/camera/frame?source_id=" + encodeURIComponent(sid) + "&t=" + Date.now();
+  rtTimer = setTimeout(rtLoop, 120);
+}
+
+function rtAvail() {
+  return !!(rtInfo && rtInfo.enabled && rtInfo.state !== "DISABLED" && rtInfo.state !== "FAILED");
+}
+
+function rtUpdateButton() {
+  if (!camModeBtn) return;
+  const live = RT_ON;
+  camModeBtn.textContent = live ? "实时画面" : "演示画面";
+  camModeBtn.setAttribute("aria-pressed", live ? "true" : "false");
+  camModeBtn.setAttribute("aria-label", "切换实时摄像头与演示画面，当前：" + (live ? "实时画面" : "演示画面"));
+  camModeBtn.classList.toggle("mode-live", live);
+}
+
+function rtEnter(d) {
+  RT_ON = true;
+  try { camVideo.pause(); camVideo.removeAttribute("src"); camVideo.load(); } catch (e) {}
+  camVideo.style.display = "none";
+  camText(camWmEl, (d && d.watermark) || "实时画面 · 非取证");
+  camPanel.dataset.live = "1";
+  rtUpdateButton();
+  rtUpdateDoorBtn();
+  rtLoop();
+}
+
+function rtLeave() {
+  RT_ON = false;
+  rtDoorCal = false;
+  rtDoorPts = [];
+  clearTimeout(rtTimer);
+  camVideo.style.display = "";
+  camPanel.dataset.live = "0";
+  camText(camWmEl, "演示数据 · 非取证");
+  rtUpdateButton();
+  rtUpdateDoorBtn();
+  if (camSource) camLoadSource(camSource.source_id);
+}
+
+function rtSetMode(mode, silent) {
+  try { sessionStorage.setItem("camSourceMode", mode); } catch (e) {}
+  if (mode === "live") {
+    if (!rtAvail()) {
+      rtUserMode = "demo";
+      try { sessionStorage.setItem("camSourceMode", "demo"); } catch (e) {}
+      if (!silent) camText(camMsgEl, "实时摄像头不可用 · 保持演示画面");
+      if (RT_ON) rtLeave();
+      rtUpdateButton();
+      return;
+    }
+    rtUserMode = "live";
+    camText(camMsgEl, "");
+    if (!RT_ON) rtEnter(rtInfo);
+  } else {
+    rtUserMode = "demo";
+    camText(camMsgEl, "");
+    if (RT_ON) rtLeave();
+  }
+  rtUpdateButton();
+}
+
+if (camModeBtn) {
+  camModeBtn.addEventListener("click", () => {
+    rtSetMode(RT_ON ? "demo" : "live", false);
+  });
+}
+
+function rtRefresh() {
+  fetch("/api/v1/camera/live", { headers: { Accept: "application/json" } })
+    .then((r) => r.json())
+    .then((d) => {
+      rtInfo = d;
+      const avail = rtAvail();
+      // 显式选择优先：演示模式不因实时可用而自动进入
+      if (rtUserMode === "live") {
+        if (avail && !RT_ON) rtEnter(d);
+        else if (!avail && RT_ON) {
+          rtLeave();
+          rtUserMode = "demo";
+          try { sessionStorage.setItem("camSourceMode", "demo"); } catch (e) {}
+          camText(camMsgEl, "实时摄像头不可用 · 已切回演示");
+        }
+      }
+      if (RT_ON) {
+        lmUpdateLive(d);
+        const doorKnown = d.door_roi && d.door_roi !== "unidentified";
+        const doorPct = doorKnown ? Math.round((d.door_approach || 0) * 100) + "%" : "—";
+        camText(camBadge, (d.device_id || "—") + " · " + (d.location || "—") + " · " +
+          (typeof d.person_count === "number" ? d.person_count : "—") + " 人 · " +
+          "靠近门 " + doorPct + " · 停留 " + Math.round((d.dwell_live_sec || 0) * 10) / 10 + "s · " +
+          (d.fall ? "疑似倒地 " + Math.round((d.fall_prob || 0) * 100) + "%" : "倒地 —") + " · " +
+          "夹门" + (d.stuck_at_door ? "！" : "—") + " · " +
+          (d.door_roi === "unidentified" ? "门区未识别 · " : (d.door_roi === "auto" ? "门区自动 · " : "门区已标定 · ")) +
+          (d.feature_mode === "realtime_heuristic" ? "实时·L0" : "实时·L1") + " · " +
+          Math.round(d.fps_effective || 0) + "fps");
+        if (d.door_roi === "unidentified" && !rtHintShown) {
+          rtHintShown = true;
+          camText(camMsgEl, "门区未识别：点「标定门区」框住电梯门；未标定时不判困人");
+        }
+        camSetState(d.state === "LIVE" ? "PLAYING" : "STALLED",
+          d.state === "LIVE" ? "实时画面" : (d.state === "RECONNECTING" ? "画面中断 · 重连中" : "实时画面不可用"));
+      }
+      rtUpdateButton();
+    })
+    .catch(() => {
+      if (RT_ON) { camSetState("OFFLINE", "画面中断 · 重连中"); lmClear("画面断连"); }
+      rtUpdateButton();
+    });
+}
+
+if (CAM_ON) {
+  try { const saved = sessionStorage.getItem("camSourceMode"); if (saved === "live" || saved === "demo") rtUserMode = saved; } catch (e) {}
+  rtUpdateButton();
+  rtUpdateDoorBtn();
+  rtRefresh();
+}
 // === CAM-END ===
+
+// === UP-BEGIN ===
+const UP_POLL_MS = 1200;
+const UP_MAX_BYTES = 209715200;
+const UP_MIN_MS = 4000;
+const UP_MAX_MS = 600000;
+const UP_DEV_RE = /^[A-Z0-9][A-Z0-9-]{2,23}$/;
+const UP_STATE = { IDLE: "IDLE", VALIDATING: "VALIDATING", INVALID: "INVALID", UPLOADING: "UPLOADING",
+  PROCESSING: "PROCESSING", SUCCESS: "SUCCESS", FAILED: "FAILED", CANCELLED: "CANCELLED" };
+const UP_STAGE = { queued: "排队中", probe: "探测中", extract: "抽帧中", extract_frames: "抽帧中",
+  judge: "判定中", report: "生成报告中", done: "完成", failed: "失败" };
+const UP_ITEM_STATE = { received: "已接收", queued: "排队中", running: "处理中", extracted: "已抽帧",
+  judged: "已判定", reported: "已生成报告", done: "完成", failed: "失败" };
+const UP_ERR = {
+  UP_BAD_REQUEST: { http: 400, msg: "上传参数有误", action: "请检查填写内容后重试" },
+  UP_BAD_DEVICE_ID: { http: 400, msg: "设备编号格式不对（例：ELEV-3F-001）", action: "修改设备编号后重试" },
+  UP_BAD_TIMESTAMP: { http: 400, msg: "录制时间缺失或格式异常", action: "填写录制时间后重试" },
+  UP_BAD_ROI: { http: 400, msg: "门区坐标不合法", action: "按 x1,y1,x2,y2 填写四个整数" },
+  UP_LENGTH_REQUIRED: { http: 411, msg: "上传需声明文件大小", action: "重新选择文件后重试" },
+  UP_TOO_LARGE: { http: 413, msg: "文件超过 200 MB 上限", action: "压缩或裁剪后重试" },
+  UP_UNSUPPORTED_TYPE: { http: 415, msg: "只支持 MP4 视频", action: "转换为 MP4(H.264) 后重试" },
+  UP_NOT_DECODABLE: { http: 422, msg: "视频无法解码，请换 MP4(H.264)", action: "更换视频文件" },
+  UP_TOO_SHORT: { http: 422, msg: "视频太短（至少 4 秒）", action: "上传至少 4 秒的视频" },
+  UP_TOO_LONG: { http: 422, msg: "视频超过 10 分钟", action: "裁剪到 10 分钟内" },
+  UP_NOT_FOUND: { http: 404, msg: "上传记录不存在或已过期", action: "刷新清单后重试" },
+  UP_TASK_NOT_FOUND: { http: 404, msg: "处理任务不存在", action: "请重新上传" },
+  UP_DELETE_FAILED: { http: 409, msg: "删除失败，请稍后重试", action: "稍后再试" },
+  UP_HASH_MISMATCH: { http: 500, msg: "文件写入校验失败", action: "重新上传" },
+  UP_TIME_BASE_INVALID: { http: 500, msg: "时间基准异常，已阻断上报", action: "核对录制时间后重试" },
+  UP_INTERNAL: { http: 500, msg: "处理异常，已保留现场", action: "稍后重试或联系管理员" },
+  UP_BUSY: { http: 503, msg: "当前有视频在处理，请稍后再传", action: "等待当前任务完成" },
+  UP_TIMEOUT: { http: 504, msg: "视频处理超时", action: "裁剪视频后重试" },
+  UP_QUOTA_EXCEEDED: { http: 507, msg: "上传空间已满，请先清理", action: "先删除历史上传件" }
+};
+const UP_PREF = { device: "up.pref.device", floor: "up.pref.floor", view: "up.pref.view" };
+
+let upState = "IDLE";
+let upXhr = null;
+let upPollTimer = 0;
+let upBusy = false;
+let upStartMs = 0;
+let upTransPct = 0;
+let upProcPct = 0;
+let upFailStreak = 0;
+let upCurrentTask = "";
+let upLastFileMeta = { name: "", size: 0, durationMs: 0, w: 0, h: 0 };
+
+function upFmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+function upLocalDt(ms) {
+  const d = new Date(Number(ms) || 0);
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " +
+    p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+}
+function upHeaderSafe(v) {
+  let s = String(v == null ? "" : v).replace(/[\r\n]+/g, " ");
+  if (!/^[\x20-\x7e]*$/.test(s)) s = encodeURIComponent(s);
+  return s.slice(0, 64);
+}
+function upTodayStartMs() { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); }
+function upAnnounce(msg) { toText($("upLive"), msg); }
+function setUpState(next, text) { upState = next; if (text) toText($("upStateText"), text); }
+
+function upParseStartMs() {
+  const v = $("upStart").value;
+  if (!v) return 0;
+  const ms = new Date(v).getTime();
+  if (!isFinite(ms) || ms <= 0) return 0;
+  upStartMs = ms;
+  return ms;
+}
+function upRoiOk(text) {
+  if (!text) return true;
+  const parts = text.split(",");
+  if (parts.length !== 4) return false;
+  const nums = parts.map((x) => x.trim());
+  for (const x of nums) { if (!/^\d+$/.test(x)) return false; }
+  const n = nums.map(Number);
+  return n[2] > n[0] && n[3] > n[1];
+}
+function upValidate() {
+  const errs = [];
+  const f = upFileEl.files && upFileEl.files[0];
+  if (!f) errs.push("请选择 MP4 视频");
+  else {
+    const isMp4 = f.type === "video/mp4" || /\.mp4$/i.test(f.name);
+    if (!isMp4) errs.push("只支持 MP4 视频");
+    if (f.size > UP_MAX_BYTES) errs.push("文件超过 200 MB 上限");
+    if (upLastFileMeta.durationMs) {
+      if (upLastFileMeta.durationMs < UP_MIN_MS) errs.push("视频太短（至少 4 秒）");
+      if (upLastFileMeta.durationMs > UP_MAX_MS) errs.push("视频超过 10 分钟");
+    }
+  }
+  const dev = upDeviceEl.value.trim().toUpperCase();
+  if (!dev) errs.push("请填写设备编号");
+  else if (dev === "ELEV-DEMO-001") errs.push("不能使用演示设备 ELEV-DEMO-001");
+  else if (!UP_DEV_RE.test(dev)) errs.push("设备编号格式不对（例：ELEV-3F-001）");
+  if (!$("upStart").value) errs.push("请填写录制时间");
+  else { const ms = upParseStartMs(); if (!ms || String(ms).length !== 13) errs.push("录制时间缺失或格式异常"); }
+  const roi = upRoiEl.value.trim();
+  if (roi && !upRoiOk(roi)) errs.push("门区坐标不合法");
+  if (upFloorEl.value.trim().length > 8) errs.push("楼层最多 8 个字符");
+  return errs;
+}
+function upRefreshSubmitGate() {
+  const errs = upValidate();
+  upSubmitEl.disabled = upBusy || errs.length > 0;
+  const inv = $("upInvalid");
+  if (errs.length) { inv.hidden = false; toText(inv, errs.join("；")); }
+  else { inv.hidden = true; toText(inv, ""); }
+}
+function upRenderFileMeta(state) {
+  const el = $("upFileMeta");
+  if (state === "ok") {
+    const dur = upLastFileMeta.durationMs ? Math.round(upLastFileMeta.durationMs / 1000) + " 秒" : "时长未知";
+    const res = upLastFileMeta.w ? " · " + upLastFileMeta.w + "×" + upLastFileMeta.h : "";
+    toText(el, upLastFileMeta.name + " · " + upFmtBytes(upLastFileMeta.size) + " · " + dur + res);
+  } else {
+    toText(el, "文件信息待服务端确认");
+  }
+}
+function upLoadFileMeta(file) {
+  upLastFileMeta = { name: file.name, size: file.size, durationMs: 0, w: 0, h: 0 };
+  let url = "";
+  try { url = URL.createObjectURL(file); } catch (e) { url = ""; }
+  if (!url) { upRenderFileMeta("unknown"); return; }
+  const probe = document.createElement("video");
+  probe.preload = "metadata";
+  probe.onloadedmetadata = function () {
+    upLastFileMeta.durationMs = isFinite(probe.duration) ? Math.round(probe.duration * 1000) : 0;
+    upLastFileMeta.w = probe.videoWidth || 0;
+    upLastFileMeta.h = probe.videoHeight || 0;
+    upRenderFileMeta("ok");
+    URL.revokeObjectURL(url);
+    upRefreshSubmitGate();
+  };
+  probe.onerror = function () { upRenderFileMeta("unknown"); URL.revokeObjectURL(url); upRefreshSubmitGate(); };
+  probe.src = url;
+}
+
+function upRenderTrans(loaded, total, pct) {
+  toText($("upTransText"), "已上传 " + upFmtBytes(loaded) + " / " + upFmtBytes(total) + "（" + pct + "%）");
+  $("upTransFill").style.width = pct + "%";
+  const bar = $("upTransBar");
+  bar.setAttribute("aria-valuenow", String(pct));
+  bar.setAttribute("aria-valuetext", "已上传 " + upFmtBytes(loaded) + " / 共 " + upFmtBytes(total));
+  if (pct >= 100) toText($("upTransText"), "已上传，开始处理");
+}
+function upSetProc(pct, label) {
+  upProcPct = pct;
+  $("upProcFill").style.width = pct + "%";
+  const bar = $("upProcBar");
+  bar.setAttribute("aria-valuenow", String(pct));
+  bar.setAttribute("aria-valuetext", "处理进度 " + pct + "%");
+  if (label) toText($("upStateText"), label);
+}
+function upShowResult(cfg) {
+  const box = $("upResult");
+  clearChildren(box);
+  box.hidden = false;
+  box.className = "upload-result " + (cfg.kind === "ok" ? "ok" : "err");
+  const h = document.createElement("div");
+  h.style.fontWeight = "600";
+  h.textContent = cfg.title;
+  box.appendChild(h);
+  for (const line of (cfg.lines || [])) {
+    if (!line) continue;
+    const d = document.createElement("div");
+    d.className = "up-hint";
+    d.textContent = line;
+    box.appendChild(d);
+  }
+  for (const act of (cfg.actions || [])) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "link-btn";
+    b.textContent = act.label;
+    b.addEventListener("click", act.fn);
+    const wrap = document.createElement("div");
+    wrap.appendChild(b);
+    box.appendChild(wrap);
+  }
+}
+function upNotes(t) {
+  const notes = [];
+  if (t && (t.feature_mode === "heuristic" || t.degraded === true)) notes.push("未启用姿态模型 · 仅按滞留与门区判定");
+  if (!upRoiEl.value.trim()) notes.push("门区：未填写，先自动识别；识别不到时按人数+停留判困");
+  if (upStartMs && upStartMs < upTodayStartMs()) notes.push("按录制时间入库，不计入今日告警");
+  return notes;
+}
+
+function upSend() {
+  const f = upFileEl.files && upFileEl.files[0];
+  if (!f) return;
+  upBusy = true;
+  upFailStreak = 0;
+  upTransPct = 0;
+  upProcPct = 0;
+  upSubmitEl.disabled = true;
+  setUpState("UPLOADING", "开始上传");
+  upAnnounce("开始上传");
+  $("upCancel").disabled = false;
+  $("upResult").hidden = true;
+  const xhr = new XMLHttpRequest();
+  upXhr = xhr;
+  xhr.open("POST", "/api/v1/upload/video");
+  xhr.timeout = 0;
+  xhr.setRequestHeader("Content-Type", "video/mp4");
+  xhr.setRequestHeader("X-Upload-Device-Id", upHeaderSafe(upDeviceEl.value.trim().toUpperCase()));
+  xhr.setRequestHeader("X-Upload-Start-Ts-Ms", String(upStartMs));
+  const loc = upFloorEl.value.trim();
+  if (loc) xhr.setRequestHeader("X-Upload-Location", upHeaderSafe(loc));
+  const roi = upRoiEl.value.trim();
+  if (roi) xhr.setRequestHeader("X-Upload-Door-Roi", upHeaderSafe(roi));
+  if (f.name) xhr.setRequestHeader("X-Upload-Name", upHeaderSafe(f.name));
+  xhr.upload.onprogress = function (ev) {
+    if (!ev.lengthComputable) return;
+    const pct = Math.min(100, Math.round(ev.loaded / ev.total * 100));
+    if (pct >= upTransPct) { upTransPct = pct; upRenderTrans(ev.loaded, ev.total, pct); }
+  };
+  xhr.onload = function () { upXhr = null; upHandleResponse(xhr); };
+  xhr.onerror = function () { upXhr = null; upFinishError("UP_INTERNAL", "网络错误，上传失败", 0); };
+  xhr.onabort = function () { upXhr = null; };
+  upRenderTrans(0, f.size, 0);
+  xhr.send(f);
+}
+function upHandleResponse(xhr) {
+  let body = null;
+  try { body = JSON.parse(xhr.responseText || "null"); } catch (e) { body = null; }
+  if (xhr.status === 200 || xhr.status === 201 || xhr.status === 202) {
+    upTransPct = 100;
+    const size = upFileEl.files && upFileEl.files[0] ? upFileEl.files[0].size : 0;
+    upRenderTrans(size, size, 100);
+    const tid = body && body.task_id;
+    if (xhr.status === 200) upAnnounce("该视频此前已上传，继续查看处理进度");
+    if (tid) {
+      upCurrentTask = tid;
+      setUpState("PROCESSING", "开始处理");
+      upAnnounce("开始处理");
+      upQueryTask();
+    } else {
+      upFinishError("UP_INTERNAL", "服务端未返回任务号", xhr.status);
+    }
+  } else {
+    const det = body && body.detail ? body.detail : null;
+    const code = det && det.code ? det.code : "UP_INTERNAL";
+    const msg = det && det.message ? det.message : ("上传失败 HTTP " + xhr.status);
+    upFinishError(code, msg, xhr.status);
+  }
+}
+function upFinishError(code, message, http) {
+  const meta = UP_ERR[code];
+  const msg = meta ? meta.msg : ("上传失败：" + message);
+  const action = meta ? meta.action : "请稍后重试";
+  upStopPoll();
+  upBusy = false;
+  upRefreshSubmitGate();
+  $("upCancel").disabled = true;
+  setUpState("FAILED", "处理失败");
+  upShowResult({ kind: "err", title: "处理失败", lines: ["原因：" + msg, "下一步：" + action,
+    (message && message !== msg) ? ("详情：" + message) : "",
+    meta ? ("HTTP " + meta.http) : ("HTTP " + http)] });
+  upAnnounce("处理失败：" + msg);
+}
+function upQueryTask() {
+  if (!upCurrentTask) return;
+  fetch("/api/v1/upload/tasks/" + encodeURIComponent(upCurrentTask), { headers: { Accept: "application/json" } })
+    .then((r) => r.json().then((b) => ({ ok: r.ok, status: r.status, body: b })).catch(() => ({ ok: r.ok, status: r.status, body: null })))
+    .then((res) => {
+      if (!res.ok) { upPollFail(res); return; }
+      upFailStreak = 0;
+      upRenderTask(res.body || {});
+      const st = res.body && res.body.state;
+      if (st === "done" || st === "failed") { upStopPoll(); upFinishTask(res.body || {}); return; }
+      upPollTimer = setTimeout(upQueryTask, UP_POLL_MS);
+    })
+    .catch(() => upPollFail({ status: 0 }));
+}
+function upPollFail(res) {
+  upFailStreak += 1;
+  if (res && res.status === 404) { upStopPoll(); upFinishError("UP_TASK_NOT_FOUND", "处理任务不存在", 404); return; }
+  if (upFailStreak >= 3) { upStopPoll(); upFinishError("UP_INTERNAL", "进度查询失败，请稍后重试", 0); return; }
+  upPollTimer = setTimeout(upQueryTask, UP_POLL_MS);
+}
+function upRenderTask(t) {
+  const p = typeof t.progress === "number" ? t.progress : upProcPct;
+  if (p >= upProcPct) upProcPct = p;
+  upSetProc(upProcPct, "处理中");
+  const stage = UP_STAGE[t.stage] || t.stage || "";
+  const frames = (t.frames_done != null ? t.frames_done : 0) + " / " + (t.frames_total != null ? t.frames_total : 0);
+  const eta = t.eta_sec != null ? ("预计剩余 " + t.eta_sec + " 秒") : "";
+  toText($("upProcText"), "已处理 " + frames + " 帧" + (eta ? (" · " + eta) : ""));
+  const produced = t.alerts ? (t.alerts.produced || 0) : 0;
+  toText($("upProcDetail"), "阶段：" + stage + " · 进度 " + upProcPct + "% · 已产生告警 " + produced + " 条");
+}
+function upFinishTask(t) {
+  upBusy = false;
+  upRefreshSubmitGate();
+  $("upCancel").disabled = true;
+  const notes = upNotes(t);
+  if (t.state === "done") {
+    upProcPct = 100;
+    upSetProc(100, "处理完成");
+    const produced = (t.alerts && t.alerts.produced) || 0;
+    setUpState("SUCCESS", "处理完成");
+    if (produced > 0) {
+      upShowResult({ kind: "ok", title: "处理完成，产生 " + produced + " 条告警",
+        lines: ["可查看告警列表或现场画面。"].concat(notes),
+        actions: [{ label: "查看告警", fn: upViewAlerts }, { label: "查看画面", fn: upViewCamera }] });
+      upAnnounce("处理完成，产生 " + produced + " 条告警");
+    } else {
+      upShowResult({ kind: "ok", title: "处理完成，未产生告警",
+        lines: ["原因：未达滞留、门区或人数阈值，属正常结果。"].concat(notes),
+        actions: [{ label: "查看画面", fn: upViewCamera }] });
+      upAnnounce("处理完成，未产生告警");
+    }
+    upAfterDone();
+  } else {
+    const code = t.error && t.error.code ? t.error.code : "UP_INTERNAL";
+    const raw = t.error && t.error.message ? t.error.message : "";
+    upFinishError(code, raw, UP_ERR[code] ? UP_ERR[code].http : 0);
+    upSetProc(upProcPct, "处理失败");
+  }
+}
+function upStopPoll() { if (upPollTimer) { clearTimeout(upPollTimer); upPollTimer = 0; } }
+function upPause() { upStopPoll(); }
+function upResume() { if (upState === "PROCESSING" && upCurrentTask && !upPollTimer) upQueryTask(); }
+function upAbort() {
+  if (upXhr) { try { upXhr.abort(); } catch (e) {} upXhr = null; }
+  upStopPoll();
+  upBusy = false;
+  upRefreshSubmitGate();
+  $("upCancel").disabled = true;
+  setUpState("CANCELLED", "已取消，未产生告警");
+  upAnnounce("已取消，未产生告警");
+  setTimeout(() => { if (upState === "CANCELLED") setUpState("IDLE", "等待上传"); }, 1500);
+}
+function upViewAlerts() {
+  try { setStatusTab("active"); } catch (e) {}
+  const l = $("list");
+  if (l && l.scrollIntoView) l.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function upViewCamera() {
+  const p = $("camPanel");
+  if (p) { p.hidden = false; if (p.scrollIntoView) p.scrollIntoView({ behavior: "smooth", block: "start" }); }
+}
+async function upRefreshSources() {
+  let data = null;
+  try { data = await camJson("/api/v1/camera/sources"); } catch (e) { return; }
+  camSources = data.items || [];
+  while (camSel.firstChild) camSel.removeChild(camSel.firstChild);
+  const auto = document.createElement("option");
+  auto.value = "auto";
+  auto.textContent = "跟随告警";
+  camSel.appendChild(auto);
+  camFillSelect();
+  if (camSource) camSel.value = camSource.source_id;
+}
+function upSyncWatermark() {
+  const wm = $("camWm");
+  if (!wm) return;
+  const isUpload = camSource && camSource.demo === false;
+  wm.textContent = isUpload ? "用户上传 · 非取证" : "演示数据 · 非取证";
+}
+function upSyncEntry() {
+  if (!upEntryBtn) return;
+  if (connState === "offline") { upEntryBtn.disabled = true; upEntryBtn.title = "连接断开，暂不可上传"; }
+  else { upEntryBtn.disabled = false; upEntryBtn.title = ""; }
+}
+function upAfterDone() {
+  try { refreshNow(); } catch (e) {}
+  try { upRefreshSources(); } catch (e) {}
+  try { upSyncWatermark(); } catch (e) {}
+  try { loadUploadItems(); } catch (e) {}
+}
+
+async function loadUploadItems() {
+  try {
+    const r = await fetch("/api/v1/upload/items", { headers: { Accept: "application/json" } });
+    if (!r.ok) return;
+    renderUploadItems(await r.json());
+  } catch (e) {}
+}
+function renderUploadItems(data) {
+  const q = data.quota || {};
+  const used = Number(q.bytes_used) || 0;
+  const limit = Number(q.bytes_limit) || 0;
+  const usedPct = limit ? Math.round(used / limit * 100) : 0;
+  let quotaText = "配额：" + upFmtBytes(used) + " / " + upFmtBytes(limit) +
+    "（" + (q.items_used || 0) + "/" + (q.items_limit || 0) + " 件）";
+  if (usedPct >= 90) quotaText += " · 空间即将用尽，请先清理";
+  toText($("upQuota"), quotaText);
+  $("upQuota").style.color = usedPct >= 90 ? "var(--u3)" : "";
+  const box = $("upListBody");
+  clearChildren(box);
+  const items = data.items || [];
+  if (!items.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.textContent = "暂无上传记录";
+    box.appendChild(e);
+    return;
+  }
+  for (const it of items) box.appendChild(renderUploadItem(it));
+}
+function renderUploadItem(it) {
+  const row = document.createElement("div");
+  row.className = "up-item";
+  const parts = [];
+  const name = document.createElement("span");
+  name.className = "up-name";
+  name.textContent = it.original_name || it.upload_id;
+  const dev = document.createElement("span");
+  dev.textContent = "设备 " + (it.device_id || "未知");
+  const loc = document.createElement("span");
+  loc.textContent = "楼层 " + (it.location && it.location !== "?" ? it.location : "未知楼层");
+  const size = document.createElement("span");
+  size.textContent = upFmtBytes(it.bytes || 0);
+  const dur = document.createElement("span");
+  dur.textContent = it.duration_ms ? (Math.round(it.duration_ms / 1000) + " 秒") : "时长未知";
+  const st = document.createElement("span");
+  st.className = "up-st";
+  st.textContent = UP_ITEM_STATE[it.state] || it.state || "未知";
+  if (it.state === "failed") st.style.color = "var(--u3)";
+  else if (it.state === "reported" || it.state === "done") st.style.color = "var(--ok)";
+  const alerts = document.createElement("span");
+  alerts.textContent = "告警 " + ((it.alert_ids && it.alert_ids.length) || 0) + " 条";
+  const recv = document.createElement("span");
+  recv.textContent = "接收 " + upLocalDt(it.received_ms || 0);
+  const exp = document.createElement("span");
+  exp.textContent = "到期 " + upLocalDt(it.expire_ms || 0);
+  const act = document.createElement("span");
+  act.className = "up-act";
+  const view = document.createElement("button");
+  view.type = "button";
+  view.className = "link-btn";
+  view.textContent = "查看画面";
+  view.addEventListener("click", function () {
+    if (typeof camSwitch === "function" && camSources.some((s) => s.source_id === it.source_id)) {
+      camSwitch(it.source_id, false);
+      const p = $("camPanel");
+      if (p) { p.hidden = false; if (p.scrollIntoView) p.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    }
+  });
+  const del = document.createElement("button");
+  del.type = "button";
+  del.className = "link-btn up-del";
+  del.textContent = "删除";
+  del.dataset.id = it.upload_id;
+  del.addEventListener("click", function () { onUpDeleteClick(del); });
+  act.append(view, del);
+  parts.push(name, dev, loc, size, dur, st, alerts, recv, exp, act);
+  for (const p of parts) row.appendChild(p);
+  return row;
+}
+function resetUpDel(btn) {
+  btn.dataset.confirm = "";
+  btn.classList.remove("confirming");
+  btn.textContent = "删除";
+  btn.disabled = false;
+  clearTimeout(Number(btn.dataset.timer || 0));
+}
+function onUpDeleteClick(btn) {
+  if (btn.dataset.confirm !== "1") {
+    for (const b of document.querySelectorAll(".up-del.confirming")) resetUpDel(b);
+    btn.dataset.confirm = "1";
+    btn.classList.add("confirming");
+    btn.textContent = "⚠ 再点一次确认";
+    btn.dataset.timer = String(setTimeout(() => resetUpDel(btn), 4000));
+    upAnnounce("再点一次确认删除原视频");
+    return;
+  }
+  resetUpDel(btn);
+  doUpDelete(btn);
+}
+async function doUpDelete(btn) {
+  const id = btn.dataset.id;
+  btn.disabled = true;
+  btn.textContent = "删除中…";
+  try {
+    const r = await fetch("/api/v1/upload/items/" + encodeURIComponent(id), { method: "DELETE" });
+    if (r.status === 200) {
+      const row = btn.closest(".up-item");
+      if (row) row.remove();
+      upAnnounce("已删除原视频，判定依据保留");
+      loadUploadItems();
+    } else if (r.status === 404) {
+      upAnnounce("记录不存在或已过期");
+      loadUploadItems();
+    } else if (r.status === 409) {
+      upAnnounce("删除失败，请稍后重试");
+      btn.disabled = false;
+      btn.textContent = "删除";
+    } else {
+      upAnnounce("删除失败，请稍后重试");
+      btn.disabled = false;
+      btn.textContent = "删除";
+    }
+  } catch (e) {
+    upAnnounce("删除失败，请稍后重试");
+    btn.disabled = false;
+    btn.textContent = "删除";
+  }
+}
+
+function openUpload() {
+  upPanel.hidden = false;
+  try { upFileEl.focus(); } catch (e) {}
+  loadUploadItems();
+}
+function closeUpload() {
+  upPanel.hidden = true;
+  try { refreshNow(); } catch (e) {}
+}
+
+const upPanel = $("uploadPanel");
+const upEntryBtn = $("uploadBtn");
+const upFileEl = $("upFile");
+const upDeviceEl = $("upDevice");
+const upFloorEl = $("upFloor");
+const upRoiEl = $("upRoi");
+const upSubmitEl = $("upSubmit");
+const upCancelEl = $("upCancel");
+
+$("upFile").addEventListener("change", function () {
+  const f = upFileEl.files && upFileEl.files[0];
+  if (f) {
+    if (!$("upStart").value) {
+      $("upStart").value = upLocalDt(f.lastModified).replace(" ", "T");
+      $("upStartMsHint").textContent = "默认取自文件修改时间，可修改";
+    }
+    upLoadFileMeta(f);
+  } else {
+    upLastFileMeta = { name: "", size: 0, durationMs: 0, w: 0, h: 0 };
+  }
+  upRefreshSubmitGate();
+});
+["upDevice", "upFloor", "upRoi"].forEach(function (id) {
+  const el = $(id);
+  el.addEventListener("input", upRefreshSubmitGate);
+  el.addEventListener("blur", function () {
+    if (id === "upDevice") el.value = el.value.trim().toUpperCase();
+    upRefreshSubmitGate();
+  });
+});
+$("upStart").addEventListener("change", function () { upParseStartMs(); upRefreshSubmitGate(); });
+$("upForm").addEventListener("submit", function (e) {
+  e.preventDefault();
+  if (upBusy) { upAnnounce("当前有视频在处理，请稍后再传"); return; }
+  const errs = upValidate();
+  if (errs.length) { upRefreshSubmitGate(); return; }
+  upStartMs = upParseStartMs();
+  try {
+    localStorage.setItem(UP_PREF.device, upDeviceEl.value.trim().toUpperCase());
+    localStorage.setItem(UP_PREF.floor, upFloorEl.value.trim());
+  } catch (err) {}
+  upSend();
+});
+upCancelEl.addEventListener("click", upAbort);
+upEntryBtn.addEventListener("click", function () { if (upPanel.hidden) openUpload(); else closeUpload(); });
+$("upClose").addEventListener("click", closeUpload);
+$("upRefreshList").addEventListener("click", loadUploadItems);
+camSel.addEventListener("change", upSyncWatermark);
+
+const upConnBase = setConn;
+setConn = function (state) { upConnBase(state); try { upSyncEntry(); } catch (e) {} };
+
+try {
+  const d0 = localStorage.getItem(UP_PREF.device);
+  const f0 = localStorage.getItem(UP_PREF.floor);
+  if (d0) upDeviceEl.value = d0;
+  if (f0) upFloorEl.value = f0;
+} catch (e) {}
+upSyncEntry();
+// === UP-END ===
 </script>
 </body>
 </html>

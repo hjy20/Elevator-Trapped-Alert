@@ -95,6 +95,50 @@ class TestUploadJudge(unittest.TestCase):
         self.assertEqual(cfg.location, "9F")
         self.assertTrue(cfg.demo_threshold)
 
+    def test_edge_alerts_include_vision_only_faint(self):
+        faint = Decision(START, "ELEV-3F-001", False, 3, "3F", 1, "faint", 0.9, ["fall_prob=0.90 > 0.70"])
+        normal = dataclasses.replace(faint, urgency=0, event_type="normal", trapped=False)
+        edges = worker.edge_alerts([normal, faint, faint, normal, faint])
+        self.assertEqual(len(edges), 2)
+        self.assertTrue(all(item.event_type == "faint" for _i, item in edges))
+
+    def test_vision_only_faint_does_not_require_trapped(self):
+        from model.reason import derive_verdict
+
+        cfg = worker.build_runtime_config(fake_record(self.base))
+        verdict = derive_verdict(
+            trapped=False,
+            cfg=cfg,
+            fall_prob=0.9,
+            keypoints_ok=True,
+            fall_persist_ms=3000,
+            door_approach=0.0,
+            imu_estop=None,
+            imu_present=False,
+            person_count=1,
+            vision_only_faint=True,
+        )
+        self.assertEqual(verdict.event_type, "faint")
+        self.assertEqual(verdict.urgency, 3)
+
+    def test_vision_only_faint_off_keeps_zero(self):
+        from model.reason import derive_verdict
+
+        cfg = worker.build_runtime_config(fake_record(self.base))
+        verdict = derive_verdict(
+            trapped=False,
+            cfg=cfg,
+            fall_prob=0.9,
+            keypoints_ok=True,
+            fall_persist_ms=3000,
+            door_approach=0.0,
+            imu_estop=None,
+            imu_present=False,
+            person_count=1,
+        )
+        self.assertEqual(verdict.event_type, "normal")
+        self.assertEqual(verdict.urgency, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,11 +62,15 @@ class TestCameraSources(unittest.TestCase):
         self._enable = cfg.CAMERA_ENABLE
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = pathlib.Path(self._tmp.name)
+        # 隔离本机 data/raw/uploads：本类只校验演示源，上传件由 test_upload_sources 覆盖
+        self._upload_fn = cam._upload_sources
+        cam._upload_sources = lambda now=None: []
         cam.reset_state()
 
     def tearDown(self):
         cfg.CAMERA_SOURCE_MODE = self._mode
         cfg.CAMERA_ENABLE = self._enable
+        cam._upload_sources = self._upload_fn
         cam.reset_state()
         self._tmp.cleanup()
 

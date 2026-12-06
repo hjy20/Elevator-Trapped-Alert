@@ -32,6 +32,7 @@ from .models import DecisionIn
 from . import camera as camera_svc
 from . import upload as upload_svc
 from . import upload_worker as upload_worker_svc
+from . import realtime as realtime_svc
 from starlette.concurrency import run_in_threadpool
 
 logging.basicConfig(
@@ -98,8 +99,11 @@ async def lifespan(_: FastAPI):
     _load_cache()
     camera_svc.bootstrap()  # 画面源预载（幂等，每次启动只记一次「画面源载入」）
     upload_worker_svc.start(STATE["db"], STATE["cache"])  # 上传任务队列（含重启恢复）
+    if realtime_svc.enabled():
+        realtime_svc.start(_emit_realtime)  # 实时摄像头采集（默认关闭，需 REALTIME_ENABLE=1）
     log.info("就绪：http://127.0.0.1:%s/docs", config.PORT)
     yield
+    realtime_svc.stop()  # 停止实时采集线程（daemon 兜底）
     upload_worker_svc.stop()  # 停止上传 worker（daemon 兜底）
     log.info("已停止")
 
@@ -174,6 +178,26 @@ def report(d: DecisionIn) -> Dict[str, Any]:
         payload["event_type"],
     )
     return {"ok": True, "alert": True, "dedup": False, "id": alert_id}
+
+
+def _emit_realtime(decision) -> None:
+    """实时采集线程 → 复用既有上报逻辑（边沿告警 + 心跳），失败只告警不拖垮采集。"""
+    try:
+        report(
+            DecisionIn(
+                ts=int(decision.ts),
+                device_id=decision.device_id,
+                trapped=bool(decision.trapped),
+                urgency=int(decision.urgency),
+                location=decision.location,
+                people_count=int(decision.people_count),
+                event_type=decision.event_type,
+                confidence=float(decision.confidence),
+                reason=list(decision.reason),
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("realtime_report_failed err=%s", type(exc).__name__)
 
 
 @app.get("/api/v1/alerts", summary="查询告警列表")
@@ -262,6 +286,24 @@ def camera_frame(
     frame: Optional[str] = Query(None, description="帧号"),
     ts: Optional[str] = Query(None, description="素材时间毫秒"),
 ) -> Response:
+    if realtime_svc.is_live_source(source_id):
+        try:
+            data, index, ts_ms = realtime_svc.frame_payload(source_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=404,
+                detail=camera_svc.error_detail("CAM_NOT_READY", "实时画面尚未就绪", source_id=source_id),
+            )
+        return Response(
+            content=data,
+            status_code=200,
+            headers={
+                "Content-Type": "image/jpeg",
+                "Cache-Control": "no-store",
+                "X-Camera-Frame": str(index),
+                "X-Camera-Ts": str(ts_ms),
+            },
+        )
     try:
         data, index, ts_ms = camera_svc.frame_payload(source_id, frame=frame, ts=ts)
     except camera_svc.CameraError as exc:
@@ -352,6 +394,56 @@ def upload_delete(upload_id: str, purge: str = Query("0")) -> Dict[str, Any]:
         return upload_svc.delete_item(upload_id, purge in ("1", "true", "yes"))
     except upload_svc.UploadError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail())
+
+
+# ---------------------------------------------------------------- 实时摄像头（L0 · realtime_camera.md）
+# 纯追加块：既�� 6 接口与 camera/upload 路由零变化；必须位于 app.mount("/") 之前。
+
+
+@app.get("/api/v1/camera/live", summary="实时摄像头状态与特征档位")
+def camera_live() -> Dict[str, Any]:
+    return realtime_svc.live_payload()
+
+
+@app.get("/api/v1/camera/stream", summary="实时画面 MJPEG 流")
+def camera_stream(source_id: str = Query("", description="实时源 ID（rt_main）")) -> StreamingResponse:
+    if not (realtime_svc.enabled() and realtime_svc.is_live_source(source_id)):
+        raise HTTPException(
+            status_code=404,
+            detail=camera_svc.error_detail("CAM_SOURCE_NOT_FOUND", "未找到该实时画面源", source_id=source_id),
+        )
+    return StreamingResponse(
+        realtime_svc.stream_generator(source_id),
+        media_type="multipart/x-mixed-replace; boundary=%s" % realtime_svc.STREAM_BOUNDARY,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/v1/camera/door", summary="标定门区（归一化两点）")
+def camera_door(payload: Dict[str, float]) -> Dict[str, Any]:
+    """看板点选门区两个角点（0~1 归一化坐标），热更新到运行中的实时采集线程并落盘。"""
+    try:
+        x1 = float(payload["x1"])
+        y1 = float(payload["y1"])
+        x2 = float(payload["x2"])
+        y2 = float(payload["y2"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail=camera_svc.error_detail("CAM_BAD_REQUEST", "门区坐标不合法", reason="points"),
+        )
+    if not all(0.0 <= value <= 1.0 for value in (x1, y1, x2, y2)):
+        raise HTTPException(
+            status_code=400,
+            detail=camera_svc.error_detail("CAM_BAD_REQUEST", "门区坐标需在 0~1 之间", reason="range"),
+        )
+    result = realtime_svc.set_door_from_points(x1, y1, x2, y2)
+    if result is None:
+        raise HTTPException(
+            status_code=400,
+            detail=camera_svc.error_detail("CAM_BAD_REQUEST", "门区范围不合法", reason="shape"),
+        )
+    return result
 
 
 # ---------------------------------------------------------------- 静态页面

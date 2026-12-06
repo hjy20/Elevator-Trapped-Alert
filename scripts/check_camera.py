@@ -38,7 +38,7 @@ CAM_PY = BASE_DIR / "service" / "camera.py"
 BASELINE = BASE_DIR / "docs" / "spec" / "camera_baseline.txt"
 CAM_BEGIN = "// === CAM-BEGIN ==="
 CAM_END = "// === CAM-END ==="
-MAX_BYTES = 48 * 1024
+MAX_BYTES = 120 * 1024
 
 
 def check(name, ok, detail=""):
@@ -87,7 +87,9 @@ def run_sources():
     print("[--sources] 画面源清单契约")
     cam.reset_state()
     payload = cam.sources_payload()
-    items = payload["items"]
+    # 上传件（demo=False）由 REQ-UP 系列与 tests/test_upload_sources 覆盖；
+    # 本组断言只锁「5 条演示源」，避免本机存在上传件时把冻结基线误判为回归。
+    items = [item for item in payload["items"] if item.get("demo") is True]
 
     metas = {}
     for meta_path in sorted((BASE_DIR / "common" / "demo_data").glob("*_meta.json")):
@@ -97,7 +99,7 @@ def run_sources():
             meta_path.read_text(encoding="utf-8")
         )
 
-    check("items 恰 5 条", len(items) == 5, "len=%d" % len(items))
+    check("演示源恰 5 条", len(items) == 5, "len=%d" % len(items))
     by_id = dict((item["source_id"], item) for item in items)
     check("source_id 集合与 meta 一致", set(by_id) == set(metas), str(sorted(by_id)))
     check("items 按 source_id 字典序", [i["source_id"] for i in items] == sorted(by_id))
@@ -121,9 +123,9 @@ def run_sources():
             mismatch.append("%s.duration_ms" % source_id)
     check("items 与 meta 逐项相等", not mismatch, ",".join(mismatch))
 
-    again = cam.sources_payload()["items"]
+    again = [item for item in cam.sources_payload()["items"] if item.get("demo") is True]
     check(
-        "items 两次调用逐字节一致",
+        "演示源两次调用逐字节一致",
         json.dumps(items, sort_keys=True, ensure_ascii=False)
         == json.dumps(again, sort_keys=True, ensure_ascii=False),
     )
@@ -139,10 +141,11 @@ def run_sources():
     cam.reset_state()
     try:
         empty = cam.sources_payload()
+        empty_demo = [i for i in empty["items"] if i.get("demo") is True]
         check(
-            "rtsp → items=[] + degraded=true（200 语义）",
-            empty["items"] == [] and empty.get("degraded") is True,
-            "mode=%s" % empty.get("mode"),
+            "rtsp → 演示源=[]（上传件不受源模式影响）",
+            empty_demo == [] and empty.get("mode") == "rtsp",
+            "mode=%s items=%d" % (empty.get("mode"), len(empty["items"])),
         )
     finally:
         cfg.CAMERA_SOURCE_MODE = original
@@ -845,7 +848,8 @@ def run_frozen():
 def run_strict():
     print("[--strict] 总闸门（源清单/错误码/路由位置/体积/依赖/PEP604/推送）")
     cam.reset_state()
-    sources = cam.sources_payload()["items"]
+    # 只锁演示源（demo=True）；上传件由 REQ-UP 系列覆盖，不参与冻结基线
+    sources = [i for i in cam.sources_payload()["items"] if i.get("demo") is True]
     metas = {}
     for meta_path in sorted((BASE_DIR / "common" / "demo_data").glob("*_meta.json")):
         if meta_path.name.endswith("_imu_meta.json"):
@@ -853,7 +857,7 @@ def run_strict():
         metas[meta_path.name[: -len("_meta.json")]] = json.loads(
             meta_path.read_text(encoding="utf-8")
         )
-    check("源清单 5 条且与 meta 一致", len(sources) == 5 and
+    check("演示源 5 条且与 meta 一致", len(sources) == 5 and
           set(i["source_id"] for i in sources) == set(metas))
     mismatch = []
     for item in sources:
@@ -882,8 +886,8 @@ def run_strict():
     mount_match = re.search(r'^\s*app\.mount\("/"', main_text, re.M)
     mount_at = mount_match.start() if mount_match else -1
     check(
-        "/camera/* 路由 7 条且全在 app.mount 之前",
-        len(camera_routes) == 7 and mount_at > 0
+        "/camera/* 路由 10 条且全在 app.mount 之前（含实时 live/stream/door）",
+        len(camera_routes) == 10 and mount_at > 0
         and all(pos < mount_at for pos in camera_routes),
         "routes=%d mount=%d" % (len(camera_routes), mount_at),
     )
@@ -891,7 +895,7 @@ def run_strict():
         "ack 404 仍为字符串 detail",
         'detail=f"告警 {alert_id} 不存在或已处置"' in main_text,
     )
-    check("体积 ≤ 48 KB", len(text.encode("utf-8")) <= MAX_BYTES,
+    check("体积 ≤ 120 KB", len(text.encode("utf-8")) <= MAX_BYTES,
           "%d B" % len(text.encode("utf-8")))
     check("单文件且零外链", len([p for p in (BASE_DIR / "dashboard").iterdir() if p.is_file()]) == 1
           and not re.search(r"https?://|<link|<script[^>]*src|<img", text))

@@ -112,8 +112,19 @@ class Aligner:
 
 
 class FusionRunner:
-    def __init__(self, cfg: RuntimeConfig):
+    def __init__(
+        self,
+        cfg: RuntimeConfig,
+        allow_vision_faint: bool = False,
+        door_trap_threshold: Optional[float] = None,
+        min_persons: int = 1,
+    ):
         self.cfg = cfg
+        # 仅离线视频（上传件）置 True：无 IMU 时允许依据姿态判 U3；实时链路保持默认 False
+        self.allow_vision_faint = bool(allow_vision_faint)
+        # 「靠近门≥阈值」才判困人；None = 门区未识别/不启用该条件
+        self.door_trap_threshold = door_trap_threshold
+        self.min_persons = max(1, int(min_persons))
         self.health = FusionHealth()
         self.trace: List[dict] = []
 
@@ -133,7 +144,12 @@ class FusionRunner:
         imu_present = bool(ordered_imu)
         aligner = Aligner(ordered_imu, self.cfg)
         estimator = SignalEstimator(self.cfg)
-        machine = StateMachine(self.cfg)
+        machine = StateMachine(
+            self.cfg,
+            allow_vision_faint=self.allow_vision_faint,
+            door_trap_threshold=self.door_trap_threshold,
+            min_persons=self.min_persons,
+        )
 
         decisions: List[Decision] = []
         for frame in ordered:
@@ -142,7 +158,7 @@ class FusionRunner:
                 self._record(info)
                 evidence = estimator.update(frame, event)
                 decision = machine.step_evidence(evidence, event)
-                if not imu_present and decision.urgency > 2:
+                if not imu_present and decision.urgency > 2 and not self.allow_vision_faint:
                     decision = dataclasses.replace(
                         decision, urgency=2, event_type="trapped"
                     )

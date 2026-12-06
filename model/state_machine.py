@@ -176,8 +176,19 @@ _RULES: Tuple[TransitionRule, ...] = (
 
 
 class StateMachine:
-    def __init__(self, cfg: RuntimeConfig):
+    def __init__(
+        self,
+        cfg: RuntimeConfig,
+        allow_vision_faint: bool = False,
+        door_trap_threshold: Optional[float] = None,
+        min_persons: int = 1,
+    ):
         self.cfg = cfg
+        # 离线视频没有 IMU：仅对「上传视频」放开「无 IMU 不判 U3」的限制（实时链路保持 False）
+        self.allow_vision_faint = bool(allow_vision_faint)
+        # 「靠近门」阈值：None = 门区未识别/不启用门条件（保持旧规则）
+        self.door_trap_threshold = door_trap_threshold
+        self.min_persons = max(1, int(min_persons))
         self.builder = ReasonBuilder()
         self.reset()
 
@@ -271,8 +282,12 @@ class StateMachine:
         trapped = (
             # suppress: 检修停梯 / 空梯（无人则无论 dwell 多长都不判）-> REQ-FUNC-045
             ctx.state is S.OCCUPIED
-            and evidence.person_count >= 1
+            and evidence.person_count >= self.min_persons
             and effective_ms > int(round(th.dwell_threshold * 1000.0))
+            and (
+                self.door_trap_threshold is None
+                or evidence.door_approach >= float(self.door_trap_threshold)
+            )
         )
 
         verdict = derive_verdict(
@@ -288,6 +303,8 @@ class StateMachine:
             dwell_sec=dwell_sec,
             person_count=evidence.person_count,
             crowded=evidence.crowded,
+            vision_only_faint=self.allow_vision_faint,
+            trap_requires_door=self.door_trap_threshold is not None,
         )
         reason = self.builder.build(
             verdict, build_context(evidence, cfg, effective_ms, signals.fall_ms)

@@ -82,14 +82,18 @@ class TestUploadRecord(unittest.TestCase):
             up.item_payload("3" * 32, base_dir=self.base)
         self.assertEqual(ctx.exception.code, "UP_NOT_FOUND")
 
-    def test_delete_default_keeps_derived(self):
+    def test_delete_default_removes_source_and_manifest_keeps_derived(self):
         record = fake_record(self.base, upload_id="4" * 32)
         directory = write_source_dir(self.base, record)
         result = up.delete_item("4" * 32, base_dir=self.base)
         self.assertTrue(result["ok"])
         self.assertTrue(result["deleted"][up.SOURCE_NAME])
+        self.assertTrue(result["deleted"][up.MANIFEST_NAME])
         self.assertFalse((directory / up.SOURCE_NAME).exists())
-        self.assertTrue((directory / up.MANIFEST_NAME).exists())
+        # 默认删除必须从清单/配额里消失，否则前端会以为“删不掉”
+        self.assertFalse((directory / up.MANIFEST_NAME).exists())
+        self.assertEqual(up.items_payload(base_dir=self.base)["total"], 0)
+        # 派生数据保留（追溯用）
         self.assertTrue((directory / up.VISION_NAME).exists())
 
     def test_delete_purge_removes_dir(self):
