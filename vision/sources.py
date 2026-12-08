@@ -289,9 +289,15 @@ class OnnxPoseBackend(PoseBackend):
 
         path = resolve_path(onnx_path or cfg.model.onnx)
         if not path.exists():
-            raise FileNotFoundError(
-                f"找不到 ONNX 权重 {path}；先运行 `python vision/onnx_export.py --export`。"
-            )
+            # 配置里写的是导出名（yolov8n-pose.onnx），仓库实际带的是 yolo11n-pose.onnx。
+            # 断网答辩时没人愿意为了一个文件名去重导模型，这里退到同目录已存在的权重。
+            fallback = path.parent / "yolo11n-pose.onnx"
+            if fallback.exists():
+                path = fallback
+            else:
+                raise FileNotFoundError(
+                    f"找不到 ONNX 权重 {path}；先运行 `python vision/onnx_export.py --export`。"
+                )
         providers = ["CPUExecutionProvider"]
         available = ort.get_available_providers()
         for preferred in ("AscendExecutionProvider", "CUDAExecutionProvider"):
@@ -299,6 +305,17 @@ class OnnxPoseBackend(PoseBackend):
                 providers.insert(0, preferred)
         self.session = ort.InferenceSession(str(path), providers=providers)
         self.input_name = self.session.get_inputs()[0].name
+        # 权重可能是固定输入尺寸（仓库里的 yolo11n-pose.onnx 就是 640x640），
+        # 这时配置里的 imgsz=480 会被 onnxruntime 直接拒绝，按模型为准。
+        input_shape = self.session.get_inputs()[0].shape
+        fixed = 0
+        try:
+            candidate = int(input_shape[2])
+            if candidate > 0 and all(int(v) == candidate for v in input_shape[2:4]):
+                fixed = candidate
+        except (TypeError, ValueError, IndexError):
+            fixed = 0
+        self.fixed_size = fixed
         self.cfg = cfg
         self._providers = providers
 
@@ -320,7 +337,7 @@ class OnnxPoseBackend(PoseBackend):
     def infer(self, image: np.ndarray) -> List[Person]:
         import cv2
 
-        size = int(self.cfg.model.imgsz)
+        size = int(self.fixed_size or self.cfg.model.imgsz)
         canvas, scale, pad_x, pad_y = self._letterbox(image, size)
         blob = cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         blob = np.transpose(blob, (2, 0, 1))[None, ...]
