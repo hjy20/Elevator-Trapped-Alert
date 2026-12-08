@@ -74,10 +74,19 @@
   .tabs button[aria-selected="true"] { color: var(--text); border-color: var(--muted); background: var(--panel-2); }
 
   .list { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
-  .alert { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; gap: 0;
+  .alert { display: grid; grid-template-columns: 6px 132px minmax(0, 1fr) auto; gap: 0;
            background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
-           overflow: hidden; }
+           overflow: hidden; transition: border-color .18s ease, transform .18s ease; }
+  .alert:hover { border-color: #33445e; }
+  .alert[data-urgency="3"] { border-color: #6a2a2a; }
   .alert.is-new { animation: flash 3s ease-out; }
+  .shot { display: flex; align-items: center; justify-content: center; overflow: hidden;
+          background: #0a1120; border-left: 1px solid var(--line); border-right: 1px solid var(--line);
+          text-decoration: none; }
+  .shot img { width: 100%; height: 100%; object-fit: cover; display: none; }
+  .shot.has-img img { display: block; }
+  .shot.has-img .ph { display: none; }
+  .shot .ph { font-size: 12px; color: var(--muted); text-align: center; padding: 0 8px; line-height: 1.5; }
   .stripe { background: var(--u0); }
   .body { padding: 12px 16px; min-width: 0; }
   .row1 { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -162,6 +171,7 @@
     .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .card .value { font-size: 30px; }
     .alert { grid-template-columns: 5px minmax(0, 1fr); }
+    .shot { display: none; }
     .side { grid-column: 1 / -1; justify-content: flex-end; padding-top: 0; }
     .floor { font-size: 24px; }
     .status-cluster { width: 100%; }
@@ -281,6 +291,7 @@
   <article class="card"><div class="label">今日告警</div><div class="value" id="cToday">–</div><div class="hint">今日累计</div></article>
   <article class="card primary"><div class="label">未处理</div><div class="value" id="cActive">–</div><div class="hint">需要处置</div></article>
   <article class="card"><div class="label">平均响应</div><div class="value"><span id="cAck">–</span><span class="unit">秒</span></div><div class="hint">已处置告警</div></article>
+  <article class="card"><div class="label">在线设备</div><div class="value"><span id="cDevOn">–</span><span class="unit">/ <span id="cDevAll">–</span></span></div><div class="hint">近 5 分钟有心跳</div></article>
 </section>
 
 <section class="statusbar" aria-label="系统状态">
@@ -552,6 +563,8 @@ function renderStats(s) {
   toText($("cToday"), s.today_total ?? 0);
   toText($("cActive"), s.active_count ?? 0);
   toText($("cAck"), s.avg_ack_seconds ?? 0);
+  toText($("cDevOn"), s.devices_online ?? 0);
+  toText($("cDevAll"), s.devices_total ?? 0);
   toText($("tDb"), "数据层：" + (s.db_mode === "rds" ? "华为云 RDS" : "SQLite 兜底"));
   toText($("tCache"), "缓存层：" + (s.cache_mode === "redis" ? "华为云 Redis" : "内存兜底"));
   const dbFallback = s.db_mode !== "rds";
@@ -597,6 +610,22 @@ function createAlert(item) {
   const stripe = document.createElement("div");
   stripe.className = "stripe";
   stripe.setAttribute("aria-hidden", "true");
+
+  // 现场缩略图：按「设备 + 告警时刻」落到具体画面源的那一帧
+  const shot = document.createElement("a");
+  shot.className = "shot";
+  shot.target = "_blank";
+  shot.rel = "noopener";
+  shot.setAttribute("aria-hidden", "true");
+  shot.tabIndex = -1;
+  const shotImg = document.createElement("img");
+  shotImg.alt = "";
+  shotImg.loading = "lazy";
+  shotImg.decoding = "async";
+  const shotPh = document.createElement("div");
+  shotPh.className = "ph";
+  shotPh.textContent = "无现场画面";
+  shot.append(shotImg, shotPh);
 
   const body = document.createElement("div");
   body.className = "body";
@@ -658,8 +687,8 @@ function createAlert(item) {
   ackBtn.addEventListener("click", (ev) => ev.stopPropagation());
   side.append(camBtn, ackBtn);
 
-  node.append(stripe, body, side);
-  node.__parts = { stripe, icon, floor, eventEl, badge, trappedTag, meta, toggle, reasons, device, ackBtn, camBtn };
+  node.append(stripe, shot, body, side);
+  node.__parts = { stripe, shot, shotImg, shotPh, icon, floor, eventEl, badge, trappedTag, meta, toggle, reasons, device, ackBtn, camBtn };
 
   node.addEventListener("click", () => {
     const data = alertCache.get(node.dataset.id);
@@ -705,6 +734,53 @@ function updateAlert(node, item) {
   alertCache.set(String(item.id), item);
   node.title = fmtClock(item.ts || Date.now()) + " · " + (item.device_id || "未知设备");
   node.dataset.urgency = String(item.urgency || 0);
+
+  // 现场缩略图：源还没加载完就先占位，下一轮刷新会自动补上
+  const shotUrl = alertShotUrl(item);
+  if (shotUrl) {
+    if (p.shotImg.getAttribute("src") !== shotUrl) {
+      p.shotImg.setAttribute("src", shotUrl);
+      p.shot.setAttribute("href", shotUrl);
+      p.shotPh.textContent = "现场帧";
+    }
+    p.shot.classList.add("has-img");
+    p.shot.title = "点开看这一帧（" + (item.device_id || "") + "）";
+  } else {
+    p.shot.classList.remove("has-img");
+    p.shot.removeAttribute("href");
+    p.shotPh.textContent = camSources && camSources.length
+      ? "此告警无对应画面"
+      : "画面源加载中…";
+    p.shot.removeAttribute("title");
+  }
+}
+
+function alertShotUrl(item) {
+  if (!item || !allSources || !allSources.length) return "";
+  const ts = Number(item.ts) || 0;
+  const dev = item.device_id || "";
+  const same = allSources.filter((s) => !dev || s.device_id === dev);
+  const inWindow = same.filter(
+    (s) => ts >= Number(s.anchor_ts_ms) &&
+      ts <= Number(s.anchor_ts_ms) + Number(s.duration_ms)
+  );
+  const src = inWindow.length ? inWindow[inWindow.length - 1] : (same.length === 1 ? same[0] : null);
+  if (!src) return "";
+  const fps = Number(src.fps) || 25;
+  const frame = Math.max(0, Math.min(
+    Number(src.frames) - 1,
+    Math.round((ts - Number(src.anchor_ts_ms)) / (1000 / fps))
+  ));
+  return "/api/v1/camera/frame?source_id=" + encodeURIComponent(src.source_id) +
+    "&frame=" + frame;
+}
+
+// 画面源到位/新增后，把已经渲染出来的告警卡片补上缩略图（不重新拉接口）
+function updateAllShots() {
+  for (const [id, node] of nodesById) {
+    const item = alertCache.get(id);
+    if (item) updateAlert(node, item);
+  }
 }
 
 function announce(item) {
@@ -983,6 +1059,8 @@ const camPanel = $("camPanel"), camBadge = $("camBadge"), camMsgEl = $("camMsg")
 const camTimeEl = $("camTime"), camStateEl = $("camState"), camSel = $("camSource");
 const camPlayBtn = $("camPlay"), camRetryBtn = $("camRetry");
 let camSources = [], camSource = null, camState = "IDLE";
+// 全部画面源（含 demo）：告警缩略图要能用到演示源，不再只有上传件
+let allSources = [];
 let camInfo = { location: "—", eventType: "", confidence: null, urgency: 0, alertId: null };
 let camKpts = new Map(), camKptsStamp = 0, camKptsAt = 0, camSessionAt = 0, camAriaAt = 0;
 let camRetry = 0, camRetryTimer = 0, camLastTime = -1, camAdvanceAt = 0;
@@ -1478,8 +1556,10 @@ async function camInit() {
   if (!CAM_ON) { camPanel.hidden = true; camSetState("IDLE", "画面已关闭"); return; }
   let data = null;
   try { data = await camJson("/api/v1/camera/sources"); } catch (err) { camFail(err); return; }
+  allSources = (data.items || []).slice();
   // 只留上传的真实视频源：demo 源不再出现在下拉、也不会自动播放
   camSources = (data.items || []).filter((s) => s.demo === false);
+  updateAllShots();
   if (!camSources.length) {
     camSetState("IDLE", "暂无上传画面");
     camText(camMsgEl, "上传真实视频后可在此回放");
