@@ -1011,6 +1011,71 @@ def _find_manifest(upload_id: str, now: int, base_dir: Optional[Path]) -> Tuple[
     return manifest_path, data
 
 
+# ---------------------------------------------------------------- 关键点侧车（演示/边缘侧自带）
+KPTS_NAME = "source_kpts.jsonl"
+KPTS_MAX_BYTES = 16 * 1024 * 1024
+
+
+def record_from_upload_id(
+    upload_id: str, now: Optional[int] = None, base_dir: Optional[Path] = None
+) -> UploadRecord:
+    """按 `upload_id` 从 `upload.json` 还原记录；过期/缺失一律 404。"""
+    current = int(now if now is not None else now_ms())
+    _manifest_path, data = _find_manifest(upload_id, current, base_dir)
+    record = record_from_manifest(data)
+    if record is None:
+        raise UploadError(404, "UP_NOT_FOUND", "上传记录不完整", upload_id=str(upload_id))
+    return record
+
+
+def write_kpts_sidecar(
+    upload_id: str,
+    data: bytes,
+    frames: int,
+    now: Optional[int] = None,
+    base_dir: Optional[Path] = None,
+) -> int:
+    """把客户端补传的关键点侧车原子写进上传目录，返回校验通过的行数。
+
+    约定与 `vision.infer` 一致：`<目录>/source_kpts.jsonl`，每行一个帧的 17 点。
+    写成功之后 worker 的 `make_backend` 会走侧车（`PoseFeatureBackend`），
+    不再用 YOLO 实推理——这就是「边缘端自己算好骨架再上传」的形态。
+    """
+    payload = bytes(data or b"")
+    if not payload:
+        raise UploadError(400, "UP_BAD_REQUEST", "关键点内容为空")
+    if len(payload) > KPTS_MAX_BYTES:
+        raise UploadError(413, "UP_TOO_LARGE", "关键点文件超过 16 MB", limit_bytes=KPTS_MAX_BYTES)
+
+    current = int(now if now is not None else now_ms())
+    _manifest_path, manifest = _find_manifest(upload_id, current, base_dir)
+    target_dir = upload_dir(str(upload_id), base_dir)
+    if not (target_dir / SOURCE_NAME).is_file():
+        raise UploadError(404, "UP_NOT_FOUND", "上传件缺少源视频", upload_id=str(upload_id))
+
+    total = int(frames or manifest.get("frames") or 0)
+    tmp_path = target_dir / (KPTS_NAME + ".part")
+    try:
+        tmp_path.write_bytes(payload)
+    except OSError as exc:
+        raise UploadError(500, "UP_INTERNAL", "关键点写入失败", reason=type(exc).__name__)
+
+    try:
+        from . import upload_features as _features
+
+        count = _features.load_kpts_sidecar(tmp_path, total)
+    except (ValueError, Exception) as exc:  # noqa: BLE001 - 校验失败统一 422
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise UploadError(
+            422, "UP_BAD_REQUEST", "关键点文件不合法", reason=type(exc).__name__
+        )
+    os.replace(str(tmp_path), str(target_dir / KPTS_NAME))
+    return int(count)
+
+
 def item_payload(
     upload_id: str, now: Optional[int] = None, base_dir: Optional[Path] = None
 ) -> Dict[str, Any]:

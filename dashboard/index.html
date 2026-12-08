@@ -357,6 +357,10 @@
       <input type="file" id="upFile" accept="video/mp4,.mp4" />
       <div id="upFileMeta" class="up-hint">未选择文件</div>
 
+      <label for="upKpts">关键点文件（可选 · .jsonl）</label>
+      <input type="file" id="upKpts" accept=".jsonl,application/json,text/plain" />
+      <div class="up-hint">留空＝服务端用 YOLO 现场推理；上传 .jsonl＝按边缘端自带骨架判定（演示素材用这个）</div>
+
       <label for="upDevice">设备编号</label>
       <input type="text" id="upDevice" maxlength="24" placeholder="例：ELEV-3F-001" autocomplete="off" />
       <div class="up-hint">不要使用演示设备 ELEV-DEMO-001</div>
@@ -1482,7 +1486,8 @@ async function camInit() {
     return;
   }
   camFillSelect();
-  const saved = sessionStorage.getItem("camSource");
+  const urlSource = new URLSearchParams(location.search).get("source");
+  const saved = urlSource || sessionStorage.getItem("camSource");
   const picked = saved && camSources.some((s) => s.source_id === saved) ? saved : null;
   camManual = !!picked;
   if (picked) camSel.value = picked;
@@ -2039,6 +2044,7 @@ function upSend() {
   const roi = upRoiEl.value.trim();
   if (roi) xhr.setRequestHeader("X-Upload-Door-Roi", upHeaderSafe(roi));
   if (f.name) xhr.setRequestHeader("X-Upload-Name", upHeaderSafe(f.name));
+  if (upKptsFile()) xhr.setRequestHeader("X-Upload-Kpts-Follows", "1");
   xhr.upload.onprogress = function (ev) {
     if (!ev.lengthComputable) return;
     const pct = Math.min(100, Math.round(ev.loaded / ev.total * 100));
@@ -2050,6 +2056,41 @@ function upSend() {
   upRenderTrans(0, f.size, 0);
   xhr.send(f);
 }
+function upKptsFile() {
+  return upKptsEl && upKptsEl.files && upKptsEl.files[0] ? upKptsEl.files[0] : null;
+}
+function upSendKpts(uploadId) {
+  // 两段式第二段：把骨架 JSONL 补传上去，服务端才开始排队处理
+  const k = upKptsFile();
+  if (!k) { upFinishError("UP_INTERNAL", "缺少关键点文件", 0); return; }
+  setUpState("PROCESSING", "上传关键点");
+  upAnnounce("上传关键点文件");
+  const xhr = new XMLHttpRequest();
+  upXhr = xhr;
+  xhr.open("POST", "/api/v1/upload/kpts/" + encodeURIComponent(uploadId));
+  xhr.timeout = 0;
+  xhr.setRequestHeader("Content-Type", "application/x-ndjson");
+  xhr.onload = function () { upXhr = null; upHandleKptsResponse(xhr); };
+  xhr.onerror = function () { upXhr = null; upFinishError("UP_INTERNAL", "关键点上传失败", 0); };
+  xhr.send(k);
+}
+function upHandleKptsResponse(xhr) {
+  let body = null;
+  try { body = JSON.parse(xhr.responseText || "null"); } catch (e) { body = null; }
+  if (xhr.status === 200 || xhr.status === 201 || xhr.status === 202) {
+    const tid = body && body.task_id;
+    if (tid) {
+      upCurrentTask = tid;
+      setUpState("PROCESSING", "开始处理");
+      upAnnounce("开始处理");
+      upQueryTask();
+      return;
+    }
+  }
+  const det = body && body.detail ? body.detail : null;
+  upFinishError(det && det.code ? det.code : "UP_INTERNAL",
+    det && det.message ? det.message : ("关键点上传失败 HTTP " + xhr.status), xhr.status);
+}
 function upHandleResponse(xhr) {
   let body = null;
   try { body = JSON.parse(xhr.responseText || "null"); } catch (e) { body = null; }
@@ -2058,6 +2099,11 @@ function upHandleResponse(xhr) {
     const size = upFileEl.files && upFileEl.files[0] ? upFileEl.files[0].size : 0;
     upRenderTrans(size, size, 100);
     const tid = body && body.task_id;
+    if (body && body.state === "awaiting_kpts") {
+      upAnnounce("视频已收，正在补传关键点");
+      upSendKpts(body.upload_id);
+      return;
+    }
     if (xhr.status === 200) upAnnounce("该视频此前已上传，继续查看处理进度");
     if (tid) {
       upCurrentTask = tid;
@@ -2386,6 +2432,7 @@ function closeUpload() {
 const upPanel = $("uploadPanel");
 const upEntryBtn = $("uploadBtn");
 const upFileEl = $("upFile");
+const upKptsEl = $("upKpts");
 const upDeviceEl = $("upDevice");
 const upFloorEl = $("upFloor");
 const upRoiEl = $("upRoi");

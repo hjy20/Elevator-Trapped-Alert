@@ -124,6 +124,21 @@ class TestUploadTask(unittest.TestCase):
         ]
         self.assertEqual(len(worker.edge_alerts(twice)), 2)
 
+    def test_edge_alerts_report_urgency_escalation(self):
+        """已困住之后再升级（困人 2 级 → 倒地 3 级）必须再报一条。"""
+        start = 1763300180000
+        trapped = _decide(start + 40, True)
+        fainted = Decision(start + 120, "ELEV-3F-001", True, 3, "3F", 1, "faint", 0.9, [])
+        edges = worker.edge_alerts(
+            [_decide(start, False), trapped, trapped, fainted, fainted]
+        )
+        self.assertEqual([item.event_type for _seq, item in edges], ["trapped", "faint"])
+        self.assertEqual([item.urgency for _seq, item in edges], [2, 3])
+        # 震荡不重复报：3 级之后回到 2 级再回 3 级，不新增边沿
+        lowered = Decision(start + 200, "ELEV-3F-001", True, 2, "3F", 1, "trapped", 0.8, [])
+        edges = worker.edge_alerts([trapped, fainted, lowered, fainted])
+        self.assertEqual(len(edges), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

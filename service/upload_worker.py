@@ -111,16 +111,26 @@ def build_runtime_config(record: UploadRecord) -> RuntimeConfig:
 
 
 def edge_alerts(decisions: List[Decision]) -> List[Tuple[int, Decision]]:
-    """只取「困人」或「有人倒地」的上升沿（脱困/起身后再次发生算新边沿）。"""
+    """取「困人/倒地」的上升沿，以及同一段困人里紧急度的升级沿。
+
+    - 起点：从非活动变成活动（困人、或有人倒地）→ 出告警；
+    - 升级：已经困着，但紧急度往上跳（2 级困人 → 3 级倒地晕厥）→ 必须再出一条，
+      否则「人一开始被困」报了之后「人后来晕倒」这条最要命的信息会被吞掉；
+    - 降级/震荡不重复报（记住本段已经报到几级，只有更高才再出）。
+    """
     edges: List[Tuple[int, Decision]] = []
-    previous = False
     sequence = 0
+    emitted_urgency = -1
     for decision in decisions:
         active = bool(decision.trapped) or str(decision.event_type) == "faint"
-        if active and not previous:
+        if not active:
+            emitted_urgency = -1
+            continue
+        urgency = int(decision.urgency)
+        if urgency > emitted_urgency:
             edges.append((sequence, decision))
             sequence += 1
-        previous = active
+            emitted_urgency = urgency
     return edges
 
 

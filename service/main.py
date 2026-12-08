@@ -379,6 +379,9 @@ def camera_session_get(source_id: str = Query("", description="画面源 ID")) -
 # ---------------------------------------------------------------- 用户上传（C · upload）
 # 纯追加块：既有 6 接口与 camera 7 路由零变化；必须位于 app.mount("/") 之前。
 
+# 两段式上传里「视频已落盘、等骨架」的暂存（内存即可：丢了就从 upload.json 重建）
+_PENDING_KPTS: Dict[str, Any] = {}
+
 
 @app.post("/api/v1/upload/video", summary="上传真实视频（raw body + 头）")
 async def upload_video(request: Request) -> JSONResponse:
@@ -390,12 +393,41 @@ async def upload_video(request: Request) -> JSONResponse:
         async for chunk in request.stream():
             await run_in_threadpool(sink.feed, chunk)
         result = sink.finish()
+        if headers.get("x-upload-kpts-follows", "").strip() == "1":
+            # 两段式：视频先落盘、先不排队，等 /upload/kpts/{id} 把骨架补上来再开跑。
+            # 这是「合成素材没有真人可检测」时的演进路线：边缘端自己算骨架再上传。
+            _PENDING_KPTS[result.record.upload_id] = result.record
+            body = dict(result.body or {})
+            body["state"] = "awaiting_kpts"
+            body["next"] = "/api/v1/upload/kpts/%s" % result.record.upload_id
+            return JSONResponse(status_code=200, content=body)
         accepted = upload_worker_svc.enqueue(result.record, created=result.created)
     except upload_svc.UploadError as exc:
         if sink is not None:
             sink.abort()
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail()})
     return JSONResponse(status_code=accepted.status_code, content=accepted.body)
+
+
+@app.post("/api/v1/upload/kpts/{upload_id}", summary="补传关键点侧车并开始处理")
+async def upload_kpts(upload_id: str, request: Request) -> JSONResponse:
+    """两段式上传的第二段：raw body 为 JSONL，每行一帧 17 点。
+
+    校验通过后写 `source_kpts.jsonl` 并排队；worker 会优先用侧车，
+    不再跑 YOLO 实推理（与 `vision.infer --backend synthetic` 同一套语义）。
+    """
+    payload = await request.body()
+    record = _PENDING_KPTS.pop(upload_id, None)
+    try:
+        if record is None:
+            record = upload_svc.record_from_upload_id(upload_id)
+        rows = upload_svc.write_kpts_sidecar(upload_id, payload, record.frames)
+        accepted = upload_worker_svc.enqueue(record, created=True)
+    except upload_svc.UploadError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail()})
+    body = dict(accepted.body or {})
+    body["kpts_rows"] = int(rows)
+    return JSONResponse(status_code=accepted.status_code, content=body)
 
 
 @app.get("/api/v1/upload/tasks/{task_id}", summary="上传处理任务进度")
