@@ -2149,6 +2149,8 @@ function upSend() {
     xhr.setRequestHeader("X-Upload-Name-Enc", "uri");
   }
   if (upKptsFile()) xhr.setRequestHeader("X-Upload-Kpts-Follows", "1");
+  // 同一个文件重传时默认会直接返回旧结果；点了上传就要求重新分析一遍
+  xhr.setRequestHeader("X-Upload-Force", "1");
   xhr.upload.onprogress = function (ev) {
     if (!ev.lengthComputable) return;
     const pct = Math.min(100, Math.round(ev.loaded / ev.total * 100));

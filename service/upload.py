@@ -147,6 +147,9 @@ class UploadIntent:
     door_roi: Optional[List[int]]
     original_name: str
     tmp_dir: Path
+    # 同一台设备重传同一个文件时，默认复用已有件直接返回 200；带上 X-Upload-Force: 1
+    # 则强制重新分析（用户改了模型/阈值后想复跑时用得上）。
+    force: bool = False
 
 
 @dataclass(frozen=True)
@@ -699,6 +702,7 @@ def parse_upload_headers(
         door_roi=door_roi,
         original_name=name,
         tmp_dir=tmp_dir,
+        force=raw.get("x-upload-force", "").strip() == "1",
     )
 
 
@@ -792,7 +796,8 @@ class UploadSink:
             manifest_path = target_dir / MANIFEST_NAME
 
             existing = read_manifest(manifest_path)
-            if existing is not None:
+            force = bool(getattr(self.intent, "force", False))
+            if existing is not None and not force:
                 existing_record = record_from_manifest(existing)
                 expire = int(existing.get("expire_ms") or 0)
                 if existing_record is not None and expire >= self.now and existing.get("state") != "failed":
@@ -803,8 +808,11 @@ class UploadSink:
                     return self._accept_retry(existing_record, manifest_path, digest)
 
             quota = quota_snapshot(self.now, self.base_dir)
-            if quota.items_used + 1 > quota.items_limit or (
-                quota.bytes_used + self._written > quota.bytes_limit
+            # force 复用的是同一个目录，不能再占一个新名额
+            extra_item = 0 if (force and existing is not None) else 1
+            extra_bytes = 0 if (force and existing is not None) else self._written
+            if quota.items_used + extra_item > quota.items_limit or (
+                quota.bytes_used + extra_bytes > quota.bytes_limit
             ):
                 raise UploadError(
                     507,
@@ -815,6 +823,15 @@ class UploadSink:
                 )
 
             target_dir.mkdir(parents=True, exist_ok=True)
+            # upload_id 由 device+sha256 决定，同一个视频重传会落进同一个目录；
+            # 上一次留下的 source_kpts.jsonl 会让提取阶段误以为「有现成关键点」，
+            # 从而跳过姿态模型、沿用旧结果（实测：重传后 fall_prob 恒 0、判正常）。
+            stale_kpts = target_dir / KPTS_NAME
+            if stale_kpts.exists():
+                try:
+                    stale_kpts.unlink()
+                except OSError:
+                    pass
             source_path = target_dir / SOURCE_NAME
             os.replace(str(self.part_path), str(source_path))
             shutil.rmtree(str(self.intent.tmp_dir), ignore_errors=True)
@@ -873,7 +890,7 @@ class UploadSink:
         target_dir.mkdir(parents=True, exist_ok=True)
         os.replace(str(self.part_path), str(target_dir / SOURCE_NAME))
         shutil.rmtree(str(self.intent.tmp_dir), ignore_errors=True)
-        for name in (VISION_NAME, DECISIONS_NAME, VISION_PART_NAME):
+        for name in (VISION_NAME, DECISIONS_NAME, VISION_PART_NAME, KPTS_NAME):
             path = target_dir / name
             if path.exists():
                 try:
