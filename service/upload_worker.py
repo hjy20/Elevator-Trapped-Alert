@@ -10,10 +10,12 @@
 依赖由 `start(db, cache)` 注入，不 import `service.main`、不 import `fastapi`。
 """
 import dataclasses
+import hashlib
 import json
 import logging
 import os
 import queue
+import shutil
 import threading
 import time
 from dataclasses import asdict
@@ -110,6 +112,35 @@ def build_runtime_config(record: UploadRecord) -> RuntimeConfig:
     return cfg
 
 
+def _demo_truth_sidecars() -> Dict[str, Path]:
+    """内置演示片段的 sha256 -> 关键点真值文件。
+
+    只用于**把内置演示素材原样上传**的场景：合成轿厢没有真人，YOLO 检不出人，
+    直接判 normal；这里按字节哈希认出「这是自带素材」，自动配上生成时的关键点真值，
+    等价于「边缘端自带骨架」，让演示还能跑出真实的困人/倒地结论。
+    用户自己的视频哈希匹配不上，永远走 YOLO 实推理。
+    """
+    global _DEMO_TRUTH_CACHE
+    if _DEMO_TRUTH_CACHE is not None:
+        return _DEMO_TRUTH_CACHE
+    table: Dict[str, Path] = {}
+    base = Path(config.BASE_DIR) / "common" / "demo_data"
+    if base.is_dir():
+        for video in sorted(base.glob("*.mp4")):
+            truth = video.with_name(video.stem + "_kpts.jsonl")
+            if not truth.is_file():
+                continue
+            try:
+                table[hashlib.sha256(video.read_bytes()).hexdigest()] = truth
+            except OSError:
+                continue
+    _DEMO_TRUTH_CACHE = table
+    return table
+
+
+_DEMO_TRUTH_CACHE: Optional[Dict[str, Path]] = None
+
+
 def edge_alerts(decisions: List[Decision]) -> List[Tuple[int, Decision]]:
     """取「困人/倒地」的上升沿，以及同一段困人里紧急度的升级沿。
 
@@ -135,7 +166,7 @@ def edge_alerts(decisions: List[Decision]) -> List[Tuple[int, Decision]]:
 
 
 def decorate_reason(
-    decision: Decision, feature_mode: str, roi_source: str
+    decision: Decision, feature_mode: str, roi_source: str, kpts_source: str = ""
 ) -> Decision:
     """D-UP-03：上传件追加 3 类扩展条目，不回灌 B 的 reason 白名单。"""
     if not decision.trapped and str(decision.event_type) != "faint":
@@ -144,6 +175,9 @@ def decorate_reason(
         "feature_mode=%s" % str(feature_mode),
         "roi=%s" % str(roi_source),
     ]
+    if kpts_source and kpts_source != "sidecar":
+        # 让人知道这条告警的骨架是怎么来的：demo_truth=内置演示素材的真值
+        extra.append("kpts_source=%s" % str(kpts_source))
     if int(decision.people_count) == 0:
         extra.append("count_low_conf=true")
     return dataclasses.replace(
@@ -208,6 +242,8 @@ class UploadTaskManager:
         self._active = 0
         self.db: Any = None
         self.cache: Any = None
+        # 本任务的骨架来源：upload(客户端补传) / sidecar(侧车文件) / demo_truth(内置演示真值)
+        self.kpts_source = "upload"
 
     # -- 生命周期 -----------------------------------------------------
 
@@ -528,10 +564,25 @@ class UploadTaskManager:
 
         mode = record.feature_mode
         kpts_sidecar = directory / "source_kpts.jsonl"
+        self.kpts_source = "upload"
+        if not kpts_sidecar.is_file():
+            # 内置演示片原样上传时，自动配齐它的关键点真值（见 _demo_truth_sidecars 说明）
+            truth = _demo_truth_sidecars().get(str(getattr(record, "sha256", "") or ""))
+            if truth is not None:
+                try:
+                    shutil.copyfile(str(truth), str(kpts_sidecar))
+                    self.kpts_source = "demo_truth"
+                    log.info(
+                        "upload_demo_truth upload=%s case=%s", record.upload_id, truth.stem
+                    )
+                except OSError:
+                    pass
         if kpts_sidecar.is_file():
             try:
                 load_kpts_sidecar(kpts_sidecar, record.frames)
                 mode = "pose"
+                if self.kpts_source != "demo_truth":
+                    self.kpts_source = "sidecar"
             except (ValueError, PoseUnavailable) as exc:
                 raise UploadError(
                     422, "UP_NOT_DECODABLE", "关键点侧车不合法", reason=type(exc).__name__
@@ -654,7 +705,9 @@ class UploadTaskManager:
             raise UploadError(500, "UP_INTERNAL", "判决未产出")
         validate_time_window(decisions, record.start_ts_ms, record.duration_ms)
         decisions = [
-            decorate_reason(item, record.feature_mode, record.roi_source)
+            decorate_reason(
+                item, record.feature_mode, record.roi_source, self.kpts_source
+            )
             for item in decisions
         ]
         # 门口重复动作（卡住）：与看板「卡住」标签同源，同样按困人上报

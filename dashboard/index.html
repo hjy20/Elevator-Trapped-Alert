@@ -57,9 +57,10 @@
   .tag { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; }
   .tag.warn { color: var(--u1); border-color: var(--warn-line); background: var(--warn-bg); }
 
-  .grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 14px; flex: 1; min-height: 0; }
+  .grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+          grid-template-rows: minmax(0, 1fr); gap: 14px; flex: 1; min-height: 0; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-           display: flex; flex-direction: column; min-height: 0; }
+           display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
   /* hidden 必须真正不参与布局/命中：.panel 的 display:flex 会覆盖浏览器默认的 [hidden]{display:none}，
      否则关闭后的上传面板会透明地盖住现场画面，导致「标定门区」「点画面」都点不到。 */
   [hidden] { display: none !important; }
@@ -73,7 +74,10 @@
                  font-family: inherit; }
   .tabs button[aria-selected="true"] { color: var(--text); border-color: var(--muted); background: var(--panel-2); }
 
-  .list { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+  .list { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+          flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  /* 关键：列容器可滚动时，子项不能被 flex 压缩——否则告警卡被挤成一条 30px 的细缝 */
+  .list > *, .devices > *, .up-items > * { flex: 0 0 auto; }
   .alert { display: grid; grid-template-columns: 6px 132px minmax(0, 1fr) auto; gap: 0;
            background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
            overflow: hidden; transition: border-color .18s ease, transform .18s ease; }
@@ -81,7 +85,8 @@
   .alert[data-urgency="3"] { border-color: #6a2a2a; }
   .alert.is-new { animation: flash 3s ease-out; }
   .shot { display: flex; align-items: center; justify-content: center; overflow: hidden;
-          background: #0a1120; border-left: 1px solid var(--line); border-right: 1px solid var(--line);
+          min-height: 92px; background: #0a1120;
+          border-left: 1px solid var(--line); border-right: 1px solid var(--line);
           text-decoration: none; }
   .shot img { width: 100%; height: 100%; object-fit: cover; display: none; }
   .shot.has-img img { display: block; }
@@ -159,11 +164,11 @@
   html:fullscreen .grid, html:-webkit-full-screen .grid { flex: 1 0 auto; }
   html:fullscreen .list, html:fullscreen .devices,
   html:-webkit-full-screen .list, html:-webkit-full-screen .devices {
-    overflow: visible; max-height: none;
+    overflow: visible; max-height: none; flex: 0 0 auto;
   }
   @media (max-width: 1199px) {
-    .grid { grid-template-columns: minmax(0, 1fr); }
-    .list, .devices { overflow: visible; }
+    .grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+    .list, .devices { overflow: visible; flex: 0 0 auto; }
   }
   @media (max-width: 768px) {
     body { padding: 12px; gap: 10px; }
@@ -225,9 +230,24 @@
   }
 
   /* === UP style === */
-  .upload-panel { margin-top: 4px; }
-  .upload-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-                 gap: 14px; padding: 14px 16px; align-items: start; }
+  body.modal-open { overflow: hidden; }
+  /* 上传弹窗：整屏遮罩 + 居中卡片，标题栏与内容拼成一张卡 */
+  .upload-panel { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column;
+                  gap: 0; padding: 34px 18px 44px; overflow-y: auto; overscroll-behavior: contain;
+                  background: rgba(5, 9, 16, .78);
+                  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+                  border: 0; border-radius: 0; }
+  .upload-panel > .panel-head { width: min(1080px, 100%); margin: 0 auto; align-items: center;
+                  background: var(--panel); border: 1px solid var(--line); border-bottom: 0;
+                  border-radius: 14px 14px 0 0; padding: 16px 22px; gap: 14px;
+                  position: sticky; top: 0; z-index: 1; }
+  .upload-panel > .panel-head h2 { font-size: 18px; }
+  .upload-panel > .panel-head .link-btn { margin-left: auto; }
+  .upload-panel > .upload-body { width: min(1080px, 100%); margin: 0 auto; background: var(--panel);
+                  border: 1px solid var(--line); border-radius: 0 0 14px 14px;
+                  padding: 18px 22px 22px; box-shadow: 0 24px 60px rgba(0, 0, 0, .45); }
+  .upload-body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
+                 gap: 20px; align-items: start; }
   .upload-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
   .upload-form label { font-size: 13px; color: var(--muted); }
   .upload-form input, .upload-form summary {
@@ -370,7 +390,7 @@
 
       <label for="upKpts">关键点文件（可选 · .jsonl）</label>
       <input type="file" id="upKpts" accept=".jsonl,application/json,text/plain" />
-      <div class="up-hint">留空＝服务端用 YOLO 现场推理；上传 .jsonl＝按边缘端自带骨架判定（演示素材用这个）</div>
+      <div class="up-hint">留空＝服务端自动处理：内置演示片段会自动配上它自己的关键点真值，其它视频走 YOLO 现场推理</div>
 
       <label for="upDevice">设备编号</label>
       <input type="text" id="upDevice" maxlength="24" placeholder="例：ELEV-3F-001" autocomplete="off" />
@@ -2258,12 +2278,14 @@ function upFinishTask(t) {
     setUpState("SUCCESS", "处理完成");
     if (produced > 0) {
       upShowResult({ kind: "ok", title: "处理完成，产生 " + produced + " 条告警",
-        lines: ["判定结果已同步到现场画面，可回看动作。"].concat(notes),
+        lines: ["判定结果已同步到现场画面，可回看动作；告警列表左侧就是当时的现场帧。"].concat(notes),
         actions: [{ label: "查看告警", fn: upViewAlerts }, { label: "查看画面", fn: openUpload }] });
       upAnnounce("处理完成，产生 " + produced + " 条告警");
     } else {
       upShowResult({ kind: "ok", title: "处理完成，未产生告警",
-        lines: ["原因：未达滞留、门区或人数阈值，属正常结果。"].concat(notes),
+        lines: ["原因：未达滞留/门区/人数阈值，判为正常。",
+          "若画面里确实有人被困，请检查：① 机位能否拍到全身；② 光线是否过暗；③ 是否用了合成演示片（需要关键点文件）。"
+        ].concat(notes),
         actions: [{ label: "查看画面", fn: openUpload }] });
       upAnnounce("处理完成，未产生告警");
     }
@@ -2501,13 +2523,22 @@ async function doUpDelete(btn) {
 
 function openUpload() {
   upPanel.hidden = false;
+  document.body.classList.add("modal-open");
   try { upFileEl.focus(); } catch (e) {}
   loadUploadItems();
 }
 function closeUpload() {
   upPanel.hidden = true;
+  document.body.classList.remove("modal-open");
   try { refreshNow(); } catch (e) {}
 }
+// 关闭上传弹窗的三个入口：按钮、Esc、点遮罩空白处
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape" && upPanel && !upPanel.hidden) { e.preventDefault(); closeUpload(); }
+});
+document.addEventListener("click", function (e) {
+  if (upPanel && !upPanel.hidden && e.target === upPanel) closeUpload();
+});
 
 const upPanel = $("uploadPanel");
 const upEntryBtn = $("uploadBtn");
@@ -2569,6 +2600,10 @@ try {
   if (f0) upFloorEl.value = f0;
 } catch (e) {}
 upSyncEntry();
+// ?upload=1 直接打开上传弹窗（演示/截图用）
+try {
+  if (new URLSearchParams(location.search).get("upload") === "1") openUpload();
+} catch (e) {}
 // === UP-END ===
 </script>
 </body>
