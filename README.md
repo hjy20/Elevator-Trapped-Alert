@@ -189,6 +189,7 @@ python model/fuse.py --mock --report-health
 | 装 numpy/pydantic 时开始编译并报 Rust / MSVC | Python 版本过高，见 `docs/C_SERVICE_SETUP.md` |
 | `/docs` 404 | `app.mount("/")` 必须写在所有路由之后（已处理，勿调序） |
 | `Address already in use` | 18080 被占用，`python scripts/check_ports.py` |
+| 上传处理完了，告警列表却一条都没有 | 先确认上传的是不是**对照用的正常乘梯片段**（本来就该 0 条）；若确实丢了（误点「一键删除」、换库、清过 `elevator.db`），`python scripts/replay_upload_alerts.py --missing` 会按 `decisions.json` 把当时的告警重放回来 |
 | 上报返回 422 | `Decision` 字段名/类型不符，对照 `common/schema.py` 逐字检查 |
 | 看板显示"连接断开" | 服务没启动或已退出 |
 | `degraded: true` | RDS/Redis 连不上已降级，检查 `.env` 与安全组 |
