@@ -2143,7 +2143,11 @@ function upSend() {
   if (loc) xhr.setRequestHeader("X-Upload-Location", upHeaderSafe(loc));
   const roi = upRoiEl.value.trim();
   if (roi) xhr.setRequestHeader("X-Upload-Door-Roi", upHeaderSafe(roi));
-  if (f.name) xhr.setRequestHeader("X-Upload-Name", upHeaderSafe(f.name));
+  // 文件名可能是中文：HTTP 头只能放 ASCII，这里 percent-encode 并打标记，服务端还原
+  if (f.name) {
+    xhr.setRequestHeader("X-Upload-Name", encodeURIComponent(String(f.name).slice(0, 64)));
+    xhr.setRequestHeader("X-Upload-Name-Enc", "uri");
+  }
   if (upKptsFile()) xhr.setRequestHeader("X-Upload-Kpts-Follows", "1");
   xhr.upload.onprogress = function (ev) {
     if (!ev.lengthComputable) return;

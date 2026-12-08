@@ -142,5 +142,27 @@ class TestUploadAccept(unittest.TestCase):
             cfg.UPLOAD_QUOTA_ITEMS = old
 
 
+class UploadNameTests(unittest.TestCase):
+    """文件名可能含中文：HTTP 头只能放 ASCII，看板按 percent-encoded 发、服务端还原。"""
+
+    def test_percent_encoded_chinese_name(self):
+        name = up.parse_upload_name(
+            {"x-upload-name": "%E5%9B%B0%E4%BA%BA_2%E4%BA%BA.mp4", "x-upload-name-enc": "uri"}
+        )
+        self.assertEqual(name, "困人_2人.mp4")
+
+    def test_plain_ascii_name_untouched(self):
+        self.assertEqual(up.parse_upload_name({"x-upload-name": "demo.mp4"}), "demo.mp4")
+
+    def test_enc_flag_without_value_falls_back(self):
+        self.assertEqual(up.parse_upload_name({"x-upload-name-enc": "uri"}), "upload.mp4")
+
+    def test_traversal_chars_are_stripped(self):
+        name = up.parse_upload_name({"x-upload-name": "..%2F..%2Fetc%2Fpasswd", "x-upload-name-enc": "uri"})
+        self.assertNotIn("/", name)
+        self.assertNotIn("\\", name)
+        self.assertNotIn("..", name)
+
+
 if __name__ == "__main__":
     unittest.main()

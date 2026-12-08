@@ -22,6 +22,7 @@ import re
 import shutil
 import threading
 import time
+import urllib.parse
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -328,6 +329,23 @@ def sanitize_filename(value: Any) -> str:
     if not text:
         return "upload.mp4"
     return text[:64]
+
+
+def parse_upload_name(raw: Mapping[str, Any]) -> str:
+    """原始文件名可能含中文。
+
+    HTTP 头只能是 ASCII，浏览器 `setRequestHeader` 遇到中文会直接抛 TypeError，
+    所以看板改成「percent-encoded + X-Upload-Name-Enc: uri」发送，这里还原；
+    没带编码标记时按原样处理（老客户端、curl、脚本都不受影响）。
+    """
+    value = raw.get("x-upload-name")
+    enc = str(raw.get("x-upload-name-enc") or "").strip().lower()
+    if enc == "uri" and value is not None:
+        try:
+            value = urllib.parse.unquote(str(value))
+        except Exception:  # noqa: BLE001 - 解码失败就按原样落
+            pass
+    return sanitize_filename(value)
 
 
 def _headers_lower(headers: Mapping[str, Any]) -> Dict[str, str]:
@@ -668,7 +686,7 @@ def parse_upload_headers(
         raise UploadError(400, "UP_BAD_TIMESTAMP", "请提供录制起始时间（13 位毫秒）")
     location = parse_location(raw.get("x-upload-location"))
     door_roi = parse_door_roi(raw.get("x-upload-door-roi"))
-    name = sanitize_filename(raw.get("x-upload-name"))
+    name = parse_upload_name(raw)
 
     tmp_dir = uploads_root(base_dir) / TMP_DIR_NAME / uuid.uuid4().hex
     return UploadIntent(
