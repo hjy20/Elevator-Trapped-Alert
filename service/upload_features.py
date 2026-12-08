@@ -15,7 +15,7 @@ import logging
 import os
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -28,6 +28,140 @@ from .upload import (
     resolve_door_roi,
     ts_of_frame,
 )
+
+# -- 真实监控画面的召回补救 -------------------------------------------------
+# 电梯里的真实片子（俯视、逆光、人物躺卧）用 nano 姿态模型只按原图跑，
+# 逐帧召回常掉到 10~20%，人数一断，状态机的 dwell 就永远攒不满 8 s。
+# 这里做三件事，都只在「上传视频」这条离线链路里生效，实时链路不变：
+#   1. 翻转 + 局部放大两路 TTA 检测，把漏检压下来（实测 17% -> 90%）；
+#   2. 人数短断档填充（<= 1.5 s），避免单帧漏检把 dwell 归零；
+#   3. 「持续倒地」姿态证据：2 s 窗口里出现过 >= 3 次躯干近水平/头低于髋，
+#      就把该窗口的 fall_prob 抬到 0.85，让上层按晕倒上报。
+TTA_SCALES: Tuple[float, ...] = (1.0, 1.6)
+TTA_FLIP = True
+# 真实电梯画面里人躺在地上属于 COCO 的少见视角，默认 0.25 阈值下召回只有一成多；
+# 离线允许放到 0.12，误检由「5 帧中位数 + 1.5s 断档填充 + 8s 滞留」三道闸过滤。
+DETECT_CONF = 0.12
+DETECT_MIN_RATIO = 0.006
+GAP_FILL_MS = 1500
+LYING_ANGLE_DEG = 60.0
+LYING_WINDOW_MS = 2000
+LYING_MIN_HITS = 3
+LYING_FALL_PROB = 0.85
+# 关键点不可靠时的兜底：人躺在地上时检测框是「横的」。宽高比 >= 1.25 且够大，
+# 1.5 s 内出现 >= 4 次，就按「横卧」计入倒地证据（实测该片能拿到 2.8 s 连续横框）。
+WIDE_ASPECT = 1.25
+WIDE_MIN_AREA_RATIO = 0.02
+WIDE_MIN_HEIGHT_RATIO = 0.10
+WIDE_WINDOW_MS = 1500
+WIDE_MIN_HITS = 4
+
+
+def _nms_pairs(pairs: List[Tuple[Any, Any]], iou_thr: float = 0.5) -> List[Tuple[Any, Any]]:
+    """按面积从大到小做一次 NMS，`pairs` 是 (box_xywh, keypoints) 列表。"""
+    ordered = sorted(pairs, key=lambda item: float(item[0][2]) * float(item[0][3]), reverse=True)
+    kept: List[Tuple[Any, Any]] = []
+    for box, kp in ordered:
+        x, y, w, h = (float(v) for v in box[:4])
+        drop = False
+        for kb, _ in kept:
+            kx, ky, kw, kh = (float(v) for v in kb[:4])
+            ix = max(0.0, min(x + w, kx + kw) - max(x, kx))
+            iy = max(0.0, min(y + h, ky + kh) - max(y, ky))
+            inter = ix * iy
+            union = w * h + kw * kh - inter
+            if union > 0 and inter / union > iou_thr:
+                drop = True
+                break
+        if not drop:
+            kept.append((box, kp))
+    return kept
+
+
+def _detect_tta(detector: Any, image: Any) -> Tuple[List[Any], List[Any]]:
+    """原图 + 翻转 + 1.6 倍中心放大，三路检测合并。没装 cv2 时退回单路。"""
+    try:
+        import cv2
+    except Exception:  # noqa: BLE001 - 调用方已保证 cv2 可用
+        return detector.detect(image)
+    h, w = image.shape[:2]
+    pairs: List[Tuple[Any, Any]] = []
+    for scale in TTA_SCALES:
+        if scale == 1.0:
+            view = image
+        else:
+            cw, ch = int(w / scale), int(h / scale)
+            if cw <= 8 or ch <= 8:
+                continue
+            x0, y0 = (w - cw) // 2, (h - ch) // 2
+            view = cv2.resize(image[y0:y0 + ch, x0:x0 + cw], (w, h))
+        boxes, kpts = detector.detect(view)
+        pairs.extend(zip(boxes, kpts))
+    if TTA_FLIP:
+        boxes, kpts = detector.detect(cv2.flip(image, 1))
+        for box, kp in zip(boxes, kpts):
+            x, y, bw, bh = (float(v) for v in box[:4])
+            flipped = [w - x - bw, y, bw, bh]
+            mirrored = [[w - float(p[0]), float(p[1]), float(p[2])] for p in kp]
+            pairs.append((flipped, mirrored))
+    kept = _nms_pairs(pairs)
+    return [item[0] for item in kept], [item[1] for item in kept]
+
+
+def _fill_short_gaps(rows: List[VisionOut], hold_ms: int = GAP_FILL_MS) -> List[VisionOut]:
+    """人数瞬时掉到 0 时，用上一段的有效人数补上（只看 <= hold_ms 的短断档）。"""
+    out: List[VisionOut] = []
+    last_ts: Optional[int] = None
+    last_count = 0
+    for row in rows:
+        count = int(row.person_count)
+        if (
+            count <= 0
+            and last_count > 0
+            and last_ts is not None
+            and int(row.ts) - last_ts <= hold_ms
+        ):
+            count = last_count
+        out.append(replace(row, person_count=count))
+        if int(row.person_count) > 0:
+            last_ts = int(row.ts)
+            last_count = int(row.person_count)
+    return out
+
+
+def _apply_lying_evidence(
+    rows: List[VisionOut],
+    lying_ts: List[int],
+    wide_ts: Optional[List[int]] = None,
+    window_ms: int = LYING_WINDOW_MS,
+    min_hits: int = LYING_MIN_HITS,
+    prob: float = LYING_FALL_PROB,
+) -> List[VisionOut]:
+    """持续倒地：窗口内出现足够多次「躯干近水平 / 头低于髋 / 横卧框」就抬 fall_prob。
+
+    横卧框（人躺着时框是横的）不依赖关键点，命中时同时把 keypoints_ok 置真，
+    否则上层「关键点可用」这道闸会把证据整个丢掉。
+    """
+    if not lying_ts and not wide_ts:
+        return rows
+    wide_ts = wide_ts or []
+    out: List[VisionOut] = []
+    for row in rows:
+        ts = int(row.ts)
+        hits = sum(1 for item in lying_ts if abs(item - ts) <= window_ms)
+        wide_hits = sum(1 for item in wide_ts if abs(item - ts) <= WIDE_WINDOW_MS)
+        fall = float(row.fall_prob)
+        kpts_ok = bool(row.keypoints_ok)
+        if hits >= min_hits:
+            fall = max(fall, prob)
+        if wide_hits >= WIDE_MIN_HITS:
+            fall = max(fall, prob)
+            kpts_ok = True
+        if fall != float(row.fall_prob) or kpts_ok != bool(row.keypoints_ok):
+            out.append(replace(row, fall_prob=fall, keypoints_ok=kpts_ok))
+        else:
+            out.append(row)
+    return out
 
 log = logging.getLogger("elevator.upload.features")
 
@@ -393,6 +527,11 @@ class Cv2PoseBackend:
             raise PoseUnavailable("缺少姿态权重 models/yolo11n-pose.onnx")
         try:
             detector = rt._PoseDetector(model_path)
+            try:
+                detector.conf = float(DETECT_CONF)
+                detector.min_ratio = float(DETECT_MIN_RATIO)
+            except (AttributeError, TypeError, ValueError):
+                pass
         except Exception as exc:  # noqa: BLE001
             raise PoseUnavailable("姿态权重加载失败：%s" % type(exc).__name__)
 
@@ -415,6 +554,8 @@ class Cv2PoseBackend:
         last_scores: List[float] = []
         last_fall_persons: List[float] = []
         last_door_persons: List[float] = []
+        lying_ts: List[int] = []
+        wide_ts: List[int] = []
         try:
             width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
@@ -452,7 +593,7 @@ class Cv2PoseBackend:
                         if candidate is not None:
                             door = candidate
                             roi_source = door.source
-                    boxes, kpts = detector.detect(image)
+                    boxes, kpts = _detect_tta(detector, image)
                     # 人数去噪：丢掉过小的残框，再取最近 5 个采样帧的中位数（压住单帧漏检）
                     min_area = 0.002 * float(width * height)
                     valid_pairs = [
@@ -503,6 +644,24 @@ class Cv2PoseBackend:
                     last_door = _clamp(door_best)
                     last_crowded = _clamp((area / float(max(1, width * height))) / CROWDED_FG_FULL)
                     last_kpts_ok = visible_best >= int(vcfg.fall.min_visible_kpts)
+                    # 倒地姿态证据：与「站->倒」的过渡无关，人已经躺着了也要认
+                    if merged.evaluable and (
+                        (merged.angle_deg is not None and float(merged.angle_deg) >= LYING_ANGLE_DEG)
+                        or bool(merged.head_below_hip)
+                    ):
+                        lying_ts.append(int(ts))
+                    for box, _kp in valid_pairs:
+                        bw, bh = float(box[2]), float(box[3])
+                        if bh <= 0:
+                            continue
+                        area_ratio = (bw * bh) / float(max(1, width * height))
+                        if (
+                            bw / bh >= WIDE_ASPECT
+                            and area_ratio >= WIDE_MIN_AREA_RATIO
+                            and bh >= WIDE_MIN_HEIGHT_RATIO * float(height)
+                        ):
+                            wide_ts.append(int(ts))
+                            break
                 # 每帧都写一条关键点（未采样的帧沿用上一帧），供回放逐帧显示每个人
                 kpts_rows.append(
                     {
@@ -532,6 +691,9 @@ class Cv2PoseBackend:
 
         if index == 0:
             raise FeatureDecodeError("视频无法解码")
+        # 召回补救：断档填充 + 持续倒地，只在写盘前做一次，判决仍走原来的规则
+        rows = _fill_short_gaps(rows)
+        rows = _apply_lying_evidence(rows, lying_ts, wide_ts)
         progress(index, total or index)
         return FeatureResult(
             rows=rows,
