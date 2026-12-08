@@ -719,13 +719,14 @@ class UploadTaskManager:
             final_event_type=final_event,
             roi_source=updated.roi_source,
         )
-        if final_event != "normal" or ids:
-            try:
-                from . import camera as camera_svc
+        # 不论有没有告警都要失效画面源缓存：正常乘梯的视频同样要能立刻在看板上看到，
+        # 否则"这次上传处理完了"这件事只有重启服务才可见（D-UP 缓存是懒加载的）。
+        try:
+            from . import camera as camera_svc
 
-                camera_svc.invalidate_sources()
-            except Exception:  # noqa: BLE001
-                pass
+            camera_svc.invalidate_sources()
+        except Exception:  # noqa: BLE001
+            pass
         with self._lock:
             task = self._tasks.get(task_id)
             if task is not None:
