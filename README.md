@@ -87,6 +87,7 @@ Elevator-Trapped-Alert/
 ├── tests/               B 的 unittest 套件 + 契约快照
 ├── service/             C：FastAPI + RDS/SQLite + Redis/内存 双适配 + 上传链路（upload*.py）
 ├── dashboard/           C：看板（单文件原生 HTML+JS，不装 Node）
+├── demo_upload/         ★ 可直接上传的三段素材（困人 / 晕倒 / 对照，见其 README）
 ├── scripts/             C：自检 / 造数据 / 回放 / 冒烟 / 部署
 ├── docs/                spec/（设计文档）+ DEPLOY / TECH_DOC / PPT / 视频脚本
 ├── requirements.lock.txt  ★ 全队唯一安装依据（LOCK-1.0，Python 3.10/3.11）
@@ -158,6 +159,24 @@ python model/fuse.py --mock --report-health
 
 即 B 一交付，演示自动切到真实数据，脚本不用改。时间戳会平移到当前时刻，
 所以看板的"今日告警 / 平均响应"不会因为历史数据变成 0 或天文数字。
+
+---
+
+## 上传素材（演示“上传视频 → 识别 → 告警”）
+
+直接上传 [`demo_upload/`](demo_upload/README.md) 里的三段，文件名即场景：
+
+| 文件 | 预期 |
+|---|---|
+| `01_困人_两人被困.mp4` | 困人 2 级告警 1 条 |
+| `02_晕倒_紧急.mp4` | 困人 2 级 → 晕倒 3 级，共 2 条 |
+| `03_对照_正常乘梯.mp4` | 0 条告警（不误报） |
+
+看板 `/` → 右上「上传视频」（或 `/?upload=1`）→ 选文件 → 设备号填 `ELEV-4F-001`（不要用
+`ELEV-DEMO-001`）、楼层 `4F` → 「上传并处理」。**关键点文件留空即可**：服务端按 sha256
+认出这是内置素材，会自动配它的关键点真值（告警 `reason` 里记为 `kpts_source=demo_truth`）。
+
+细节见 [`docs/UPLOAD_WITH_KPTS.md`](docs/UPLOAD_WITH_KPTS.md)。
 
 ---
 
