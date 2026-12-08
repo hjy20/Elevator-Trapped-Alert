@@ -24,7 +24,7 @@ import threading
 import time
 import urllib.parse
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -797,6 +797,13 @@ class UploadSink:
 
             existing = read_manifest(manifest_path)
             force = bool(getattr(self.intent, "force", False))
+            if existing is not None and force:
+                # 同一个文件要求重跑：内容没变，别去覆盖 source.mp4
+                # （看板正在播放它时 Windows 会锁文件，os.replace 直接 WinError 5 -> 500）。
+                # 只清派生产物、把状态退回 received 重新排队即可。
+                existing_record = record_from_manifest(existing)
+                if existing_record is not None and existing_record.sha256 == digest:
+                    return self._accept_force(existing_record, manifest_path)
             if existing is not None and not force:
                 existing_record = record_from_manifest(existing)
                 expire = int(existing.get("expire_ms") or 0)
@@ -881,6 +888,29 @@ class UploadSink:
         except Exception:
             self.abort()
             raise
+
+    def _accept_force(
+        self, record: UploadRecord, manifest_path: Path
+    ) -> UploadAcceptResult:
+        """同一文件要求重跑：保留 source.mp4，清派生结果，退回 received 重新排队。"""
+        target_dir = manifest_path.parent
+        self.abort()  # 丢掉这次新收到的字节，不覆盖正在被播放的 source.mp4
+        for name in (VISION_NAME, DECISIONS_NAME, VISION_PART_NAME, KPTS_NAME):
+            path = target_dir / name
+            if path.exists():
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+        requeued = replace(
+            record,
+            received_ms=self.now,
+            expire_ms=self.now + ttl_ms(),
+            state="received",
+        )
+        write_manifest(manifest_path, requeued)
+        log.info("强制重跑 upload=%s device=%s", requeued.upload_id, requeued.device_id)
+        return UploadAcceptResult(requeued, 202, accept_body(requeued, "queued"), True)
 
     def _accept_retry(
         self, record: UploadRecord, manifest_path: Path, digest: str

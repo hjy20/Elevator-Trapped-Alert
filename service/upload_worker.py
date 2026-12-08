@@ -745,7 +745,9 @@ class UploadTaskManager:
             for sequence, decision in edges:
                 if sequence < len(ids):
                     continue
-                key = "upload:%s:%d" % (record.upload_id, sequence)
+                # 幂等键带 task_id：同一个任务重试不会重复插；强制重跑是新任务，
+                # 不会被上一次的键挡住（否则重跑永远「0 条告警」）。
+                key = "upload:%s:%s:%d" % (record.upload_id, task_id, sequence)
                 if not self.cache.setnx(key, max(60, ttl_ms() // 1000)):
                     continue
                 payload = asdict(decision)
