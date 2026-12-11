@@ -10,6 +10,7 @@
 依赖由 `start(db, cache)` 注入，不 import `service.main`、不 import `fastapi`。
 """
 import dataclasses
+import bisect
 import hashlib
 import json
 import logging
@@ -50,6 +51,7 @@ from .upload import (
     read_manifest,
     record_from_manifest,
     record_from_manifest as _record_from_manifest,
+    resolve_door_roi,
     scan_manifests,
     source_id_of,
     task_id_of,
@@ -191,6 +193,93 @@ def write_decisions(path: Path, decisions: List[Decision]) -> None:
     _atomic_write_text(
         path, json.dumps([asdict(item) for item in decisions], ensure_ascii=False)
     )
+
+
+# ---------------------------------------------------------------- 扒门判定
+
+DOOR_PRY_RAW = 0.60       # 手腕压住门缝的几何分（与 vision.door_features 同口径）
+DOOR_PRY_WINDOW_MS = 2000
+DOOR_PRY_RATIO = 0.60
+
+
+def door_pry_scores(
+    kpts_path: Path, door_roi: List[int], width: int, height: int
+) -> List[Tuple[int, float]]:
+    """逐帧算「手腕贴住门缝」的原始分，返回 [(ts, score)]。
+
+    上传件的「困人」门槛本身就是「靠近门 ≥ 0.60」，所以 `reason.py` 里
+    「贴门 → 扒门」的分支永远走不到，所有扒门都会并进困人。这里按逐帧关键点
+    再判一次「手到底有没有压在门缝上」，用来把真正的扒门分出来。
+    """
+    try:
+        import numpy as np
+
+        from vision.config import DoorRoi
+        from vision.geometry import Person, door_features
+    except Exception:  # noqa: BLE001 - 视觉依赖缺失时不影响主流程
+        log.warning("door_pry_import_failed", exc_info=True)
+        return []
+    try:
+        x1, y1, x2, y2 = [int(v) for v in door_roi]
+        roi = DoorRoi(
+            roi=(x1, y1, x2 - x1, y2 - y1),
+            seam_x=int((x1 + x2) / 2),
+            frame_size=(int(width), int(height)),
+            name="upload",
+        )
+        lines = Path(kpts_path).read_text(encoding="utf-8").splitlines()
+    except (OSError, TypeError, ValueError):
+        return []
+    out: List[Tuple[int, float]] = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            ts = int(row["ts"])
+            persons = row.get("persons") or []
+        except (ValueError, KeyError, TypeError):
+            continue
+        best = 0.0
+        for keypoints in persons:
+            try:
+                person = Person(keypoints=np.array(keypoints, dtype=np.float32))
+            except (TypeError, ValueError):
+                continue
+            score, _hits = door_features(person, roi)
+            best = max(best, float(score))
+        out.append((ts, best))
+    return out
+
+
+def mark_door_pry(
+    decisions: List[Decision], scores: List[Tuple[int, float]]
+) -> List[Decision]:
+    """困人 + 窗口内多数帧手压在门缝上 → 改判扒门（U2，与 trapped 同级）。"""
+    if not decisions or not scores:
+        return decisions
+    ordered = sorted(scores, key=lambda item: item[0])
+    stamps = [ts for ts, _ in ordered]
+    out: List[Decision] = []
+    for decision in decisions:
+        if str(decision.event_type) != "trapped":
+            out.append(decision)
+            continue
+        hi = bisect.bisect_right(stamps, int(decision.ts))
+        lo = bisect.bisect_left(stamps, int(decision.ts) - DOOR_PRY_WINDOW_MS)
+        window = [score for _, score in ordered[lo:hi]]
+        ratio = (sum(1 for score in window if score >= DOOR_PRY_RAW) / len(window)) if window else 0.0
+        if ratio >= DOOR_PRY_RATIO:
+            out.append(
+                dataclasses.replace(
+                    decision,
+                    event_type="pry",
+                    reason=list(decision.reason) + ["hands_on_seam=true"],
+                )
+            )
+        else:
+            out.append(decision)
+    return out
 
 
 def read_decisions(path: Path) -> List[Decision]:
@@ -708,6 +797,21 @@ class UploadTaskManager:
         if not decisions:
             raise UploadError(500, "UP_INTERNAL", "判决未产出")
         validate_time_window(decisions, record.start_ts_ms, record.duration_ms)
+        # 扒门：上传口径下困人门槛本身就是「靠近门」，融合层走不到 pry 分支，
+        # 这里用逐帧关键点补一次「手腕是否真的压在门缝上」。
+        # 只有门区是标定/识别出来的才做——门区没识别时「门缝」是画面中线猜的，
+        # 站在轿厢中间的人会被算成贴门，不能据此判扒门。
+        if str(record.roi_source) in ("client", "sidecar", "auto"):
+            try:
+                roi, _roi_source = resolve_door_roi(record.door_roi, record.width, record.height)
+                scores = door_pry_scores(
+                    directory / "source_kpts.jsonl", roi, record.width, record.height
+                )
+                decisions = mark_door_pry(decisions, scores)
+                if any(str(item.event_type) == "pry" for item in decisions):
+                    log.info("upload_door_pry upload=%s", record.upload_id)
+            except Exception:  # noqa: BLE001 - 扒门判定失败不影响困人上报
+                log.warning("upload_door_pry_failed upload=%s", record.upload_id, exc_info=True)
         decisions = [
             decorate_reason(
                 item, record.feature_mode, record.roi_source, self.kpts_source

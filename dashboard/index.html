@@ -934,6 +934,7 @@ let camInfo = { location: "—", eventType: "", confidence: null, urgency: 0, al
 let camKpts = new Map(), camKptsStamp = 0, camKptsAt = 0, camKptsSource = "", camSessionAt = 0, camAriaAt = 0;
 let camRetry = 0, camRetryTimer = 0, camLastTime = -1, camAdvanceAt = 0;
 let camMode = "", camManual = false, camDrawAt = 0, camDrawnTime = -1, camDrawnStamp = -1;
+let camActsSig = "";
 let camErrCode = "", camErrAt = 0, camErrCount = 0, camHitTimer = 0;
 
 function camText(el, value) { el.textContent = String(value); }
@@ -1088,8 +1089,11 @@ function camPersonAction(person, prev, frame, count, index) {
     return { text: "卡住", tone: 3 };
   }
   const knees = camKneeAngles(kp);
-  // 两条腿都弯才算蹲下；单腿弯曲是走路摆腿，不能误判
-  if (knees.length && knees.every((a) => a < 150)) return { text: "蹲下", tone: 2 };
+  // 蹲下：两腿同时弯，或单腿深蹲（另一条腿被遮挡/漏检时的兜底）。
+  // 旧规则只认「两条腿都弯到 150° 以下」，实拍里膝盖/脚踝常被遮挡，
+  // 一缺一侧就退化成「站立」，所以补一条单腿深弯的判据。
+  if (knees.length >= 2 && knees.every((a) => a < 155)) return { text: "蹲下", tone: 2 };
+  if (knees.length === 1 && knees[0] < 110) return { text: "蹲下", tone: 2 };
   if (prev && prev.person && prev.dt >= 0.02 && prev.dt <= 0.5) {
     const pb = prev.person.bbox || [0, 0, 0, 0];
     const dx = ((Number(b[0]) + Number(b[2])) - (Number(pb[0]) + Number(pb[2]))) / 2;
@@ -1097,7 +1101,9 @@ function camPersonAction(person, prev, frame, count, index) {
     const speed = Math.hypot(dx, dy) / bodyLen / prev.dt;
     if (speed > 0.45) return { text: "走动", tone: 1 };
   }
-  if (Number(person && person.door) >= 0.85) return { text: "贴近门", tone: 2 };
+  // 手腕靠近门缝（上传件的单人 door 分）；扒门/困人的事件判定在服务端做，
+  // 这里只标「贴近门」，避免门区没标定时把路人写成扒门。
+  if (Number(person && person.door) >= 0.6) return { text: "贴近门", tone: 2 };
   return { text: "站立", tone: 0 };
 }
 function camRoundRect(ctx, x, y, w, h, r) {
@@ -1179,6 +1185,7 @@ function camDraw() {
   if (!frame) return;
   const map = camMap(w, h);
   const color = camColor(camInfo.urgency);
+  const acts = [];
   for (let i = 0; i < frame.persons.length; i += 1) {
     const person = frame.persons[i];
     const b = person.bbox || [0, 0, 0, 0];
@@ -1195,7 +1202,15 @@ function camDraw() {
     }
     ctx.stroke();
     const act = camPersonAction(person, camPrevPerson(frame, i), frame, frame.persons.length, i);
+    acts.push(act.text);
     camDrawAction(ctx, person, act, i, frame.persons.length, map, w, h);
+  }
+  // 把「这一帧每个人在做什么」交给识别状态条（video.js），
+  // 蹲下/走动这类标签不只在画面上闪，状态条里也留得住。
+  const sig = acts.join("|");
+  if (sig !== camActsSig) {
+    camActsSig = sig;
+    window.dispatchEvent(new CustomEvent("prodash:actions", { detail: { acts: acts } }));
   }
 }
 async function camFetchKpts() {

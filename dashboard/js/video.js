@@ -15,6 +15,24 @@
 
   var STALE_MS = 6000;
   var $ = function (id) { return document.getElementById(id); };
+  // 当前这一帧每个人的动作（index.html 的叠加层算好后派发过来）
+  var lastActs = [];
+
+  function actText() {
+    if (!lastActs.length) return "";
+    var counts = {};
+    for (var i = 0; i < lastActs.length; i += 1) {
+      var key = String(lastActs[i] || "");
+      if (!key) continue;
+      counts[key] = (counts[key] || 0) + 1;
+    }
+    var bits = [];
+    for (var name in counts) {
+      if (!Object.prototype.hasOwnProperty.call(counts, name)) continue;
+      bits.push(counts[name] > 1 ? name + "×" + counts[name] : name);
+    }
+    return bits.join(" ");
+  }
 
   function setStatus(text, level) {
     var b = $("camRecogState");
@@ -79,6 +97,8 @@
     var parts = [];
     parts.push(n == null ? "人数 —" : "人数 " + n);
     if (kp != null) parts.push("关键点 " + kp);
+    var act = actText();
+    if (act) parts.push("动作 " + act);
     parts.push("fall=" + two(fall));
     parts.push("door=" + two(door));
     parts.push("骨架来源 " + srcShort(v));
@@ -98,6 +118,10 @@
     if (!$("camRecogState")) return;
     refresh();
     window.addEventListener("prodash:vision", function (e) { render(e.detail); });
+    window.addEventListener("prodash:actions", function (e) {
+      lastActs = (e.detail && e.detail.acts) || [];
+      refresh();
+    });
     // 画面停住时不会有新事件，靠定时器把「停滞」状态亮出来。
     setInterval(refresh, 2000);
   }
