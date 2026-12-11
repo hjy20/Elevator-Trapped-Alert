@@ -2,7 +2,7 @@
   "model": {
     "backend": "auto",
     "weights": "models/yolov8n-pose.pt",
-    "onnx": "models/yolov8n-pose.onnx",
+    "onnx": "models/yolo11n-pose.onnx",
     "imgsz": 480,
     "conf": 0.30,
     "iou": 0.45,
@@ -42,6 +42,7 @@
   "quality": {
     "kpt_conf": 0.30,
     "min_visible_kpts": 8,
-    "min_mean_conf": 0.35
+    "min_mean_conf": 0.35,
+    "hold_sec": 0.60
   }
 }

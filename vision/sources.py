@@ -9,12 +9,15 @@
 
 三种后端只在"关键点从哪来"这一点上不同：
 
-* ``yolo``      —— 生产路径。ultralytics 加载 yolov8n-pose.pt，CPU 推理。
-* ``onnx``      —— 同一权重的 ONNX 版本，onnxruntime 推理（昇腾/无 torch 环境）。
+* ``yolo``      —— 生产路径。ultralytics 加载 YOLO-Pose 权重（默认 ``yolov8n-pose.pt``，
+                   仓库未随附，装了 ultralytics 才会自动下载），CPU 推理。
+* ``onnx``      —— 同一系列权重的 ONNX 版本（仓库实际随附 ``models/yolo11n-pose.onnx``），
+                   onnxruntime 推理（昇腾 / 无 torch 环境）。
 * ``synthetic`` —— 离线兜底。读 ``<case>_kpts.jsonl`` 里的关键点轨迹，
                    用于没有实拍素材时把 A→B→C 全链路先跑通（见 DATA_DICT.md 的诚实声明）。
 
-``auto`` 的判定顺序：有 sidecar（合成轨迹）先用它 -> 有 ONNX -> 有 ultralytics -> 报错。
+``auto`` 的判定顺序：有 sidecar（合成轨迹）先用它 -> models/ 下有可用的 ``*pose*.onnx``
+（配置名与实际文件名不一致时自动回退）-> 有 ultralytics -> 报错并列出尝试过的路径。
 """
 
 from __future__ import annotations
@@ -39,6 +42,8 @@ __all__ = [
     "SyntheticBackend",
     "make_backend",
     "iter_frames",
+    "onnx_candidates",
+    "resolve_onnx_weight",
     "sidecar_path",
     "meta_path",
     "video_info",
@@ -287,23 +292,14 @@ class OnnxPoseBackend(PoseBackend):
                 "或改用 --backend synthetic。"
             ) from exc
 
-        path = resolve_path(onnx_path or cfg.model.onnx)
-        if not path.exists():
-            # 配置里写的是导出名（yolov8n-pose.onnx），仓库实际带的是 yolo11n-pose.onnx。
-            # 断网答辩时没人愿意为了一个文件名去重导模型，这里退到同目录已存在的权重。
-            fallback = path.parent / "yolo11n-pose.onnx"
-            if fallback.exists():
-                path = fallback
-            else:
-                raise FileNotFoundError(
-                    f"找不到 ONNX 权重 {path}；先运行 `python vision/onnx_export.py --export`。"
-                )
+        path = resolve_onnx_weight(cfg, onnx_path)
         providers = ["CPUExecutionProvider"]
         available = ort.get_available_providers()
         for preferred in ("AscendExecutionProvider", "CUDAExecutionProvider"):
             if preferred in available:
                 providers.insert(0, preferred)
         self.session = ort.InferenceSession(str(path), providers=providers)
+        self.path = path
         self.input_name = self.session.get_inputs()[0].name
         # 权重可能是固定输入尺寸（仓库里的 yolo11n-pose.onnx 就是 640x640），
         # 这时配置里的 imgsz=480 会被 onnxruntime 直接拒绝，按模型为准。
@@ -440,8 +436,53 @@ class SyntheticBackend(PoseBackend):
 # ---------------------------------------------------------------------------
 
 
-def _weights_candidates(cfg: VisionConfig) -> List[Path]:
-    return [resolve_path(cfg.model.onnx), resolve_path(cfg.model.weights)]
+#: 仓库/历史文档里出现过的姿态 ONNX 权重名。配置名与实际文件名不一致时按顺序回退，
+#: 断网答辩时没人愿意为了一个文件名去重导模型。
+KNOWN_POSE_ONNX = ("yolo11n-pose.onnx", "yolov8n-pose.onnx")
+
+
+def onnx_candidates(cfg: VisionConfig) -> List[Path]:
+    """按优先级列出可能存在的 ONNX 权重（含配置名、已知别名、同目录任何 *pose*.onnx）。"""
+    configured = resolve_path(cfg.model.onnx)
+    parent = configured.parent
+    names: List[Path] = [configured]
+    names.extend(parent / name for name in KNOWN_POSE_ONNX)
+    if parent.is_dir():
+        names.extend(sorted(parent.glob("*pose*.onnx")))
+    seen = set()
+    unique: List[Path] = []
+    for path in names:
+        key = str(path).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def resolve_onnx_weight(cfg: VisionConfig, onnx_path: Optional[str] = None) -> Path:
+    """定位实际可用的 ONNX 权重。
+
+    * 显式传 ``onnx_path`` 时以它为准（找不到就报错，不悄悄换成别的模型）；
+    * 否则依次尝试配置路径、已知别名、``models/*pose*.onnx``。
+    """
+    if onnx_path:
+        expected = resolve_path(onnx_path)
+        if expected.exists():
+            return expected
+        raise FileNotFoundError(
+            f"找不到指定的 ONNX 权重 {expected}；"
+            "先运行 `python vision/onnx_export.py --export`，或去掉显式路径改用配置。"
+        )
+    candidates = onnx_candidates(cfg)
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    tried = "\n".join(f"  - {path}" for path in candidates)
+    raise FileNotFoundError(
+        "找不到可用的 ONNX 权重，已尝试：\n"
+        f"{tried}\n"
+        "先运行 `python vision/onnx_export.py --export`，或改用 --backend yolo / synthetic。"
+    )
 
 
 def make_backend(
@@ -465,20 +506,25 @@ def make_backend(
     if sidecar_path(video).exists():
         return SyntheticBackend(video)
 
-    onnx_file = resolve_path(cfg.model.onnx)
-    if onnx_file.exists():
+    # 关键修复：不能只看 cfg.model.onnx 这一个路径。配置里写的可能是导出名
+    # （yolov8n-pose.onnx），而仓库实际带的是 yolo11n-pose.onnx。以前这里
+    # 因配置名不存在直接跳过 ONNX，再落到没装的 ultralytics 上，auto 全程不可用。
+    onnx_weight = next((path for path in onnx_candidates(cfg) if path.exists()), None)
+    if onnx_weight is not None:
         try:
-            return OnnxPoseBackend(cfg)
+            return OnnxPoseBackend(cfg, str(onnx_weight))
         except (RuntimeError, FileNotFoundError, ImportError):
             pass
 
     try:
         return YoloPoseBackend(cfg)
     except Exception as exc:  # pragma: no cover - 环境相关
+        searched = ", ".join(str(path) for path in onnx_candidates(cfg))
         raise RuntimeError(
             f"{video.name} 没有可用的姿态后端（{exc}）。"
-            "选项：① 录真实视频后装 ultralytics；② 生成合成演示数据 "
-            "`python data/scripts/build_demo_data.py --all`。"
+            f"已尝试的 ONNX 权重：{searched}；"
+            "选项：① 装 onnxruntime 用仓库自带 ONNX；② 录真实视频后装 ultralytics；"
+            "③ 生成合成演示数据 `python data/scripts/build_demo_data.py --all`。"
         ) from exc
 
 
@@ -512,12 +558,15 @@ def iter_frames(
             infer_ms = 0.0
             if synthetic:
                 persons = backend.at(index)
-            elif index % skip == 0 or not last_persons:
+            elif index % skip == 0:
                 stamp = time.perf_counter()
                 persons = backend.infer(image)
                 infer_ms = (time.perf_counter() - stamp) * 1000.0
                 last_persons = persons
             else:
+                # 跳帧复用：电梯里动作慢，中间帧的关键点几乎不变。
+                # 注意空场景也走复用——以前写成 "index % skip == 0 or not last_persons"，
+                # 结果空轿厢里每一帧都跑模型，端到端 FPS 直接掉一半。
                 persons = last_persons
                 reused = True
 

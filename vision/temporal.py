@@ -22,7 +22,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 from .config import DoorConfig, FallConfig
 from .geometry import FallFeatures
 
-__all__ = ["SlidingWindow", "FallFilter", "DoorFilter", "MedianCounter", "EmaSmoother"]
+__all__ = ["SlidingWindow", "FallFilter", "DoorFilter", "MedianCounter", "CountHolder", "EmaSmoother"]
 
 
 # ---------------------------------------------------------------------------
@@ -233,6 +233,39 @@ class MedianCounter:
 
     def reset(self) -> None:
         self._items.clear()
+
+
+class CountHolder:
+    """短时"人间蒸发"的保持与失效。
+
+    中值滤波只能吃掉**单帧**漏检；如果人蹲下、被门框挡住或模型连续几帧掉检，
+    人数会跌到 0。对困人判定来说，"人突然没了"是最糟糕的输入（会误判为空厢）。
+
+    策略：检测人数归零时，若距上一次非零不足 ``hold_sec``，沿用上一次人数并标记
+    ``held=True``；超过保持时间立即归零并 ``held=False``，不会无限延长。
+    只处理"整段归零"，部分减少（真的有人走出去）不动，避免把真实离开拖住。
+    """
+
+    def __init__(self, hold_sec: float = 0.6) -> None:
+        self.hold_ms = int(round(max(0.0, float(hold_sec)) * 1000))
+        self._last_nonzero: Optional[int] = None
+        self._last_nonzero_ts: Optional[int] = None
+
+    def push(self, ts: int, raw_count: int) -> Tuple[int, bool]:
+        ts = int(ts)
+        raw = max(0, int(raw_count))
+        if raw > 0:
+            self._last_nonzero = raw
+            self._last_nonzero_ts = ts
+            return raw, False
+        if self._last_nonzero and self._last_nonzero_ts is not None:
+            if ts - self._last_nonzero_ts <= self.hold_ms:
+                return self._last_nonzero, True
+        return 0, False
+
+    def reset(self) -> None:
+        self._last_nonzero = None
+        self._last_nonzero_ts = None
 
 
 class EmaSmoother:
