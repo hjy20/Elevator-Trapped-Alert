@@ -10,7 +10,8 @@
 | `mason-v1-legacy` | `aad21de` | 旧版单页看板（「[C] 看板重做：主告警卡 + 三档紧急度梯度 + 冲突/重伤呈现」） |
 | `mason-v2-merged` | `cb5191a` | 六页运营控制台 + main 上 25 个提交整体并入 + README 更新（本次清理前的状态） |
 | `mason-v3-cleanup` | `411cc28` | 并入 A/C 侧本机已验证的修复 + 清理 IDE / 工具残留 |
-| `mason-v4-screenshots` | 本提交 | README 增加六页界面预览（`docs/images/` 六张 1600×900 截图），代码零改动（当前版本） |
+| `mason-v4-screenshots` | 本提交 | README 增加六页界面预览（`docs/images/` 六张 1600×900 截图），代码零改动 |
+| `mason-v5-yolo26s` | 本提交 | 姿态权重换 yolo26s-pose（回退 yolo11n）+ 输入 640 + ONNX 后端支持 yolo26 端到端输出（当前版本） |
 
 ```bash
 git fetch --tags

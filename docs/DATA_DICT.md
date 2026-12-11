@@ -15,7 +15,7 @@
 | 任务 | 把"电梯轿厢里的异常"变成模型/规则能消费的规范数据，并输出可解释的视觉感知结果 |
 | 数据来源 | ① 程序化合成的轿厢场景库（5 类，链路自检用）② 自录实拍素材（加分项，D1 起可采）③ 公开跌倒数据集（倒地召回的外部参照） |
 | 数据规模 | 5 类 × 20 s × 25 fps = **2 500 帧**；IMU 每段 30 s @20 Hz，切 **5 个 (200,3) 窗口** |
-| 关键点 | COCO-17，YOLO-Pose（仓库实际权重 `models/yolo11n-pose.onnx`；契约/任务卡历史表述为 YOLOv8n-Pose，二者接口一致，均为 nano 版）输出，归一化到像素坐标 + 置信度 |
+| 关键点 | COCO-17，YOLO-Pose（仓库实际权重 `models/yolo26s-pose.onnx`，回退 `models/yolo11n-pose.onnx`；契约/任务卡历史表述为 YOLOv8n-Pose，COCO-17 接口一致）输出，归一化到像素坐标 + 置信度 |
 | 输出 | `VisionOut`（6 字段，每帧一条），JSON / JSONL |
 | 处理链 | 解码 → 姿态关键点 → 几何规则 → 5 种时序滤波 → `VisionOut` |
 | 自检 | `python data/scripts/validate_demo_data.py`（按 L1 契约逐条校验） |
