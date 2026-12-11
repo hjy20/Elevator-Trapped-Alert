@@ -41,3 +41,7 @@ results/bench_vision*.json
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# --- 工具临时快照（merkle 校验等，不是代码/文档） ---
+.merkle-snapshot.json
+*.iml
