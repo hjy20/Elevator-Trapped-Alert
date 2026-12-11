@@ -545,6 +545,34 @@
     return '<div class="o-jreason">' + icon + "<span>" + text + "</span></div>";
   }
 
+  // ---- 人脸表情（上传件处理时抽样产出，按画面源取一次并缓存） ----
+  var faceCache = {}, faceLoading = {};
+
+  function faceSummaryText(summary) {
+    if (!summary || !summary.faces) return "";
+    var counts = summary.emotions || {};
+    var keys = Object.keys(counts).slice(0, 3);
+    var bits = keys.map(function (k) {
+      return k + " " + Math.round(counts[k] * 100 / summary.faces) + "%";
+    });
+    return bits.join(" · ") + "（" + summary.frames_with_face + " 帧检出人脸）";
+  }
+
+  function ensureFace(sourceId, redraw) {
+    if (!sourceId || faceCache[sourceId] !== undefined || faceLoading[sourceId]) return;
+    faceLoading[sourceId] = true;
+    fetch("/api/v1/camera/faces?source_id=" + encodeURIComponent(sourceId))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        faceCache[sourceId] = d && d.available ? faceSummaryText(d.summary) : "";
+      })
+      .catch(function () { faceCache[sourceId] = ""; })
+      .then(function () {
+        faceLoading[sourceId] = false;
+        if (redraw) redraw();
+      });
+  }
+
   function renderJudge(v) {
     if (!$("#oJTitle")) return;
     var now = Date.now();
@@ -607,6 +635,14 @@
       rs.push(reasonRow("na", "本帧无关键点 · 仅统计人数"));
     }
     rs.push(reasonRow("na", "骨架来源：<b>" + esc(kptsSrcLabel(v)) + "</b>"));
+    if (v && v.mode !== "live" && v.source_id) {
+      var ftxt = faceCache[v.source_id];
+      if (ftxt === undefined) {
+        ensureFace(v.source_id, function () { renderJudge(v); });
+      } else if (ftxt) {
+        rs.push(reasonRow("na", "面部表情：<b>" + esc(ftxt) + "</b> · 仅作参考，不参与告警"));
+      }
+    }
     rs.push(reasonRow("na", "IMU 急停信号：<b>未接入 · 暂无数据</b>（视觉单通道判定）"));
     if (v && v.mode === "live" && v.door_roi === "unidentified") {
       rs.push(reasonRow("na", "门区未标定 · 贴门不参与判定"));
