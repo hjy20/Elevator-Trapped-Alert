@@ -72,6 +72,23 @@ dashboard/
 
 ---
 
+## 界面预览
+
+> 以下为 `mason` 当前六页运营控制台的真实截图（1600×900，演示数据）。
+> 实时页展示的是仓库自带**渲染演示素材**的上传回放，不是真实乘客画面；
+> 关键点来源如实标注为「随件侧车（非实时检出）」。
+
+| 页面 | 预览 | 用途 |
+|---|---|---|
+| **运营总览** | <a href="docs/images/dashboard-overview.png"><img src="docs/images/dashboard-overview.png" width="320" alt="运营总览"></a> | 一屏掌握今日告警、待处置、平均响应、在线电梯和云端链路。 |
+| **视频上传 / 接入** | <a href="docs/images/dashboard-upload.png"><img src="docs/images/dashboard-upload.png" width="320" alt="视频上传 / 接入"></a> | 上传本地视频，自动处理并生成告警，查看进度、配额与历史记录。 |
+| **实时监控** | <a href="docs/images/dashboard-live.png"><img src="docs/images/dashboard-live.png" width="320" alt="实时监控"></a> | 画面 + 人体框 / 骨架叠加 + 门区标定；右侧同步给出人数、倒地 / 贴门 / 拥挤判据和关键点来源。 |
+| **告警中心** | <a href="docs/images/dashboard-alerts.png"><img src="docs/images/dashboard-alerts.png" width="320" alt="告警中心"></a> | 按时间 / 紧急度查看告警，附现场证据帧、可解释判据和两步处置闭环。 |
+| **数据分析** | <a href="docs/images/dashboard-analytics.png"><img src="docs/images/dashboard-analytics.png" width="320" alt="数据分析"></a> | 告警趋势、事件构成与响应时长分布；没有数据时如实显示「暂无」。 |
+| **设备与云端** | <a href="docs/images/dashboard-devices.png"><img src="docs/images/dashboard-devices.png" width="320" alt="设备与云端"></a> | 设备在线状态与画面源、运行环境、云边链路一目了然。 |
+
+---
+
 ## 本次新版本带来的改进
 
 - **看板**：由单页告警列表升级为六页运营控制台；告警卡带现场帧缩略图、指标卡补齐第四格、告警列表不再被压扁、上传弹窗与上传后自动识别重做。

@@ -9,7 +9,8 @@
 |---|---|---|
 | `mason-v1-legacy` | `aad21de` | 旧版单页看板（「[C] 看板重做：主告警卡 + 三档紧急度梯度 + 冲突/重伤呈现」） |
 | `mason-v2-merged` | `cb5191a` | 六页运营控制台 + main 上 25 个提交整体并入 + README 更新（本次清理前的状态） |
-| `mason-v3-cleanup` | 本提交 | 并入 A/C 侧本机已验证的修复 + 清理 IDE / 工具残留（当前版本） |
+| `mason-v3-cleanup` | `411cc28` | 并入 A/C 侧本机已验证的修复 + 清理 IDE / 工具残留 |
+| `mason-v4-screenshots` | 本提交 | README 增加六页界面预览（`docs/images/` 六张 1600×900 截图），代码零改动（当前版本） |
 
 ```bash
 git fetch --tags
@@ -23,6 +24,13 @@ git tag -l 'mason-*'
 - **前端检查**：`scripts/check_frontend.py` 适配拆分后的 `css/style.css` / `js/*.js`，从 30/34 变为 37/37。
 - **评测**：新增 `data/scripts/eval_real_video.py`、`data/labels/real_*.json` 与 `results/real_video_eval.*`（真实 ONNX 推理，2 段素材，结果仅用于暴露问题）。
 - **清理**：见下一节。
+
+## 2.1 v4 补充（界面预览）
+
+- 新增 `docs/images/dashboard-{overview,upload,live,alerts,analytics,devices}.png`，宽度 1600，单张 197~262 KB，合计约 1.3 MB。
+- README 新增「界面预览」表格，用相对路径引用缩略图（GitHub 直接渲染），每页一句用途说明。
+- 截图取自 mason 当前版本的干净演示状态：3 起告警 / 1 条待处置 / 平均响应 48 秒 / 4 台在线；实时页为仓库自带**渲染演示素材**回放，不含真实乘客人像、本机路径或 token。
+- 截图脚本与原始 1920×1080 图不入库，避免仓库膨胀。
 
 ## 3. 本次删除的文件（需要时可找回）
 
