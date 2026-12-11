@@ -46,6 +46,7 @@ from .upload import (
     manifest_payload,
     now_ms,
     parse_task_id,
+    public_kpts_source,
     read_manifest,
     record_from_manifest,
     record_from_manifest as _record_from_manifest,
@@ -664,6 +665,9 @@ class UploadTaskManager:
             feature_mode=str(result.mode),
             keypoints_ok=(result.mode == "pose"),
             roi_source=str(result.roi_source),
+            # 关键点来源随处理结果落盘：有骨架文件才标；upload/sidecar/demo_truth
+            # 统一归一到对外值域（upload_cache/sidecar/sidecar）。
+            kpts_source=public_kpts_source(self.kpts_source) if kpts_path.is_file() else "",
         )
         updated = self._write_state(updated, "extracted")
         self._update_task(task_id, progress=90, frames_done=len(rows), updated_ms=now_ms())
