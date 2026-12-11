@@ -1,0 +1,13 @@
+{
+  "case": "real_faint_rendered",
+  "video": "data/raw/uploads/36863548477e59b652ab7c2cba3ef35c/source.mp4",
+  "source_kind": "rendered",
+  "source_note": "渲染的电梯轿厢场景（非实拍）：两个风格化人体模型。约 6.0s 两站，6.8s 起左侧人物倒地，8.0s 起完全躺卧并保持到片尾；右侧人物约 9s 起蹲下（正常蹲姿，不是倒地）。",
+  "label_method": "人工抽帧核对（6/7/8/10/12/16s 关键帧）；标签由人工写入，不由评测脚本生成。",
+  "gt": {
+    "person_count": 2,
+    "fall_onset_sec": 6.8,
+    "fall_present_to_end": true,
+    "door_contact": null
+  }
+}
