@@ -1051,6 +1051,10 @@ def live_payload() -> Dict[str, Any]:
         "state": status.state,
         "reason": status.reason,
         "feature_mode": status.feature_mode,
+        # 关键点来源：L1 姿态档位是实时 YOLO 推理；L0 无姿态 → null。
+        "kpts_source": (
+            "yolo_live" if status.feature_mode == FEATURE_MODE_L1 else None
+        ),
         "source_id": LIVE_SOURCE_ID if cfg.enabled else "",
         "mode": cfg.mode,
         "device_index": int(cfg.device_index),

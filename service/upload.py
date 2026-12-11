@@ -45,6 +45,25 @@ WATERMARK = "用户上传 · 非取证"
 SIDECAR_SOURCE_CLIENT = "client"
 SIDECAR_SOURCE_SIDECAR = "sidecar"
 
+# 关键点来源（对外值域）：yolo_live=实时 YOLO 推理 / sidecar=随件侧车（含内置演示真值）
+# / upload_cache=服务端处理该视频时推理出的缓存。内部历史值（upload/demo_truth）在下表归一。
+KPTS_SOURCE_SIDECAR = "sidecar"
+KPTS_SOURCE_UPLOAD_CACHE = "upload_cache"
+KPTS_SOURCE_YOLO_LIVE = "yolo_live"
+_KPTS_SOURCE_ALLOWED = (KPTS_SOURCE_SIDECAR, KPTS_SOURCE_UPLOAD_CACHE, KPTS_SOURCE_YOLO_LIVE)
+_KPTS_SOURCE_PUBLIC = {
+    "sidecar": KPTS_SOURCE_SIDECAR,
+    "demo_truth": KPTS_SOURCE_SIDECAR,
+    "upload": KPTS_SOURCE_UPLOAD_CACHE,
+}
+
+
+def public_kpts_source(value: Any) -> str:
+    """把内部骨架来源归一到对外值域；空/未知值返回空串（前端显示「未标记」）。"""
+    text = str(value or "").strip()
+    mapped = _KPTS_SOURCE_PUBLIC.get(text, text)
+    return mapped if mapped in _KPTS_SOURCE_ALLOWED else ""
+
 ALLOWED_CONTENT_TYPES: Tuple[str, ...] = ("video/mp4", "application/octet-stream")
 
 # 严格等于 `upload_video.md` 4.3 表的 19 个 code
@@ -113,6 +132,7 @@ class UploadRecord:
     expire_ms: int
     state: str
     roi_source: str = "default"
+    kpts_source: str = ""
 
 
 @dataclass(frozen=True)
@@ -478,6 +498,7 @@ def record_from_manifest(data: Mapping[str, Any]) -> Optional[UploadRecord]:
             expire_ms=int(data["expire_ms"]),
             state=state,
             roi_source=str(data.get("roi_source") or "default"),
+            kpts_source=public_kpts_source(data.get("kpts_source")),
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -493,6 +514,9 @@ def manifest_payload(record: UploadRecord, **summary: Any) -> Dict[str, Any]:
             "reported_alert_ts": list(summary.get("reported_alert_ts") or []),
             "final_event_type": str(summary.get("final_event_type") or "normal"),
             "roi_source": str(summary.get("roi_source") or record.roi_source),
+            "kpts_source": public_kpts_source(
+                summary.get("kpts_source") or record.kpts_source
+            ),
         }
     )
     return payload
@@ -620,11 +644,14 @@ def probe_video(path: Path, start_ts_ms: int) -> ProbeInfo:
 
     if not (1.0 <= fps <= 60.0) or frames <= 0:
         raise UploadError(422, "UP_NOT_DECODABLE", "视频参数异常，请换 MP4(H.264)", fps=fps, frames=frames)
-    if not (0 < width <= 1920 and 0 < height <= 1080):
+    # 横屏/竖屏都允许：只限制长边与短边，不限制宽高各自的上限。
+    # 手机竖拍常见 576×1280 / 1080×1920，旧规则把高度卡死在 1080 会误拒。
+    long_side, short_side = max(width, height), min(width, height)
+    if not (0 < short_side <= 1080 and 0 < long_side <= 1920):
         raise UploadError(
             422,
             "UP_NOT_DECODABLE",
-            "视频分辨率超出范围（≤1920×1080）",
+            "视频分辨率超出范围（长边≤1920、短边≤1080，横屏竖屏均可）",
             width=width,
             height=height,
         )
@@ -907,6 +934,7 @@ class UploadSink:
             received_ms=self.now,
             expire_ms=self.now + ttl_ms(),
             state="received",
+            kpts_source="",
         )
         write_manifest(manifest_path, requeued)
         log.info("强制重跑 upload=%s device=%s", requeued.upload_id, requeued.device_id)
@@ -1019,8 +1047,38 @@ def accept_body(record: UploadRecord, state: str) -> Dict[str, Any]:
     return payload
 
 
+def resolve_kpts_source(manifest_path: Path, data: Mapping[str, Any]) -> str:
+    """上传件关键点来源：manifest 标记 → 历史件判决 reason → 空串（未标记）。
+
+    历史件（加标记之前入库）manifest 没有 kpts_source，只能从判决产物里
+    找 `kpts_source=` 条目（demo_truth/upload）；找不到就返回空串，宁可
+    显示「未标记」也不猜——猜错方向会正好重演「把侧车当实推理」的问题。
+    """
+    marker = public_kpts_source(data.get("kpts_source"))
+    if marker:
+        return marker
+    directory = manifest_path.parent
+    if not (directory / KPTS_NAME).is_file() and not (directory / "kpts.jsonl").is_file():
+        return ""
+    try:
+        rows = json.loads((directory / DECISIONS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(rows, list):
+        return ""
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        reason = row.get("reason")
+        for entry in reason if isinstance(reason, list) else []:
+            text = str(entry)
+            if text.startswith("kpts_source="):
+                return public_kpts_source(text.split("=", 1)[1])
+    return ""
+
+
 def item_payload_dict(manifest_path: Path, data: Mapping[str, Any]) -> Dict[str, Any]:
-    """`/upload/items` 的单件 19 字段（不输出绝对路径）。"""
+    """`/upload/items` 的单件字段（不输出绝对路径）。"""
     alert_ids = data.get("reported_alert_ids")
     video = (manifest_path.parent / SOURCE_NAME).is_file()
     return {
@@ -1038,6 +1096,7 @@ def item_payload_dict(manifest_path: Path, data: Mapping[str, Any]) -> Dict[str,
         "feature_mode": str(data.get("feature_mode") or "heuristic"),
         "keypoints_ok": bool(data.get("keypoints_ok", False)),
         "state": str(data.get("state") or "received"),
+        "kpts_source": resolve_kpts_source(manifest_path, data),
         "received_ms": int(data.get("received_ms") or 0),
         "expire_ms": int(data.get("expire_ms") or 0),
         "alert_ids": list(alert_ids) if isinstance(alert_ids, list) else [],
@@ -1138,6 +1197,9 @@ def write_kpts_sidecar(
             422, "UP_BAD_REQUEST", "关键点文件不合法", reason=type(exc).__name__
         )
     os.replace(str(tmp_path), str(target_dir / KPTS_NAME))
+    # 记下来源：这批 keypoints 是客户端补传的侧车，不是服务端推理结果。
+    manifest["kpts_source"] = KPTS_SOURCE_SIDECAR
+    _atomic_write_text(_manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2))
     return int(count)
 
 

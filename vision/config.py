@@ -182,8 +182,10 @@ class ModelConfig:
     """姿态模型与检测超参。"""
 
     backend: str = "auto"                      # auto | yolo | onnx | synthetic
-    weights: str = "models/yolov8n-pose.pt"
-    onnx: str = "models/yolov8n-pose.onnx"
+    # 仓库实际随附的权重是 yolo11n-pose.onnx（同系列 nano 版），默认路径须与事实一致。
+    # 旧文档写的 yolov8n-pose.* 在本仓库不存在；sources.py 仍保留对旧名的 fallback 兜底。
+    weights: str = "models/yolov8n-pose.pt"    # ultralytics 可选路径；未随仓库附带
+    onnx: str = "models/yolo11n-pose.onnx"     # 实际随附、默认走这条
     imgsz: int = 480                           # 480 是 CPU 的目标；640 作基线对比
     conf: float = 0.30
     iou: float = 0.45
@@ -244,6 +246,9 @@ class QualityConfig:
     kpt_conf: float = 0.30
     min_visible_kpts: int = 8
     min_mean_conf: float = 0.35
+    # 短时漏检保持：检测人数突然归零但不足 hold_sec 时，维持上一个稳定人数。
+    # 轿厢里人蹲下/被门框遮住 1~2 帧很常见，不能把这种抖动当成"人走了"。
+    hold_sec: float = 0.60
 
 
 @dataclass

@@ -41,6 +41,10 @@ VIDEO_CHUNK_SIZE = 262144                   # 256 KB，逐块读，不整文件�
 FRAME_CACHE_SIZE = 8
 FRAME_CACHE_TTL_MS = 1000
 VIDEO_MEDIA_TYPE = "video/mp4"
+# 关键点来源对外值域（与 service/upload.py 的 KPTS_SOURCE_* 一致；
+# camera 模块顶层刻意不 import upload，这里只做本地映射副本）。
+_KPTS_SOURCE_PUBLIC = {"sidecar": "sidecar", "demo_truth": "sidecar", "upload": "upload_cache"}
+_KPTS_SOURCE_ALLOWED = ("yolo_live", "sidecar", "upload_cache")
 VISION_FIELDS: Tuple[str, ...] = (
     "ts",
     "person_count",
@@ -113,6 +117,7 @@ class CameraSource:
     vision: bool
     transport: List[str]
     demo: bool = True
+    kpts_source: str = ""
     video_path: Path = field(default=Path(""), repr=False, compare=False)
     kpts_path: Path = field(default=Path(""), repr=False, compare=False)
     vision_path: Path = field(default=Path(""), repr=False, compare=False)
@@ -289,6 +294,42 @@ def _valid_source_id(value: str) -> bool:
     return all(ch.islower() or ch.isdigit() or ch == "_" for ch in value)
 
 
+def _public_kpts_source(value: Any) -> str:
+    """归一关键点来源到对外值域；空/未知值返回空串。"""
+    text = str(value or "").strip()
+    mapped = _KPTS_SOURCE_PUBLIC.get(text, text)
+    return mapped if mapped in _KPTS_SOURCE_ALLOWED else ""
+
+
+def _legacy_kpts_source(directory: Path, marker: Any) -> str:
+    """上传件关键点来源：manifest 标记 → 历史件判决 reason → 空串。
+
+    历史件（加标记之前入库）manifest 没有 kpts_source，判决 reason 里
+    还留着 `kpts_source=demo_truth|upload`（worker 的 decorate_reason）。
+    两处都找不到就返回空串：宁可前端显示「未标记」，也不把侧车猜成实推理。
+    """
+    resolved = _public_kpts_source(marker)
+    if resolved:
+        return resolved
+    if not (directory / "source_kpts.jsonl").is_file() and not (
+        directory / "kpts.jsonl"
+    ).is_file():
+        return ""
+    try:
+        rows = json.loads(
+            (directory / "decisions.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError):
+        return ""
+    for row in rows if isinstance(rows, list) else []:
+        reason = row.get("reason") if isinstance(row, dict) else None
+        for entry in reason if isinstance(reason, list) else []:
+            text = str(entry)
+            if text.startswith("kpts_source="):
+                return _public_kpts_source(text.split("=", 1)[1])
+    return ""
+
+
 def _source_from_meta(base: Path, demo_dir: Path, meta_path: Path) -> Optional[CameraSource]:
     stem = meta_path.name[: -len("_meta.json")]
     try:
@@ -390,6 +431,7 @@ def _source_from_meta(base: Path, demo_dir: Path, meta_path: Path) -> Optional[C
         vision=vision_ok,
         transport=transport,
         demo=True,
+        kpts_source="sidecar" if kpts_ok else "",
         video_path=video_path,
         kpts_path=kpts_path,
         vision_path=vision_path,
@@ -490,6 +532,7 @@ def _upload_source_from_manifest(
         vision=vision_path.is_file(),
         transport=transport,
         demo=False,
+        kpts_source=_legacy_kpts_source(directory, data.get("kpts_source")) if kpts_ok else "",
         video_path=video_path,
         kpts_path=kpts_path,
         vision_path=vision_path,
@@ -1193,6 +1236,9 @@ def kpts_payload(
         "clamped": clamped,
         "aligned": bool(state.aligned),
         "offset_ms": int(state.offset_ms),
+        # 关键点来源：sidecar=随件侧车 / upload_cache=服务端处理缓存 /
+        # 空=历史件未标记或该源无关键点——看板据此说明「不是 YOLO 实时检出」。
+        "kpts_source": source.kpts_source or None,
         "items": items,
     }
 

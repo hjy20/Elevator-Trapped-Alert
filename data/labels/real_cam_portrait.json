@@ -1,0 +1,13 @@
+{
+  "case": "real_cam_portrait",
+  "video": "data/raw/uploads/4af49986358088011b51a451914a90e1/source.mp4",
+  "source_kind": "real_camera_screen_recording",
+  "source_note": "真实电梯监控画面（手机录屏，竖屏 576x1280）：1F 开门，一名乘客进梯；约 1.2s 画面切换为人躺在轿厢地面并保持到片尾。画面含 App UI（头像/点赞/弹幕/水印），属于真实场景里的强干扰。",
+  "label_method": "人工抽帧核对（0/1.0/1.67/2.4/3.0/4.3s 关键帧）；标签由人工写入，不由评测脚本生成。",
+  "gt": {
+    "person_count": 1,
+    "fall_onset_sec": 1.2,
+    "fall_present_to_end": true,
+    "door_contact": null
+  }
+}

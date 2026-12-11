@@ -15,7 +15,7 @@
 | 任务 | 把"电梯轿厢里的异常"变成模型/规则能消费的规范数据，并输出可解释的视觉感知结果 |
 | 数据来源 | ① 程序化合成的轿厢场景库（5 类，链路自检用）② 自录实拍素材（加分项，D1 起可采）③ 公开跌倒数据集（倒地召回的外部参照） |
 | 数据规模 | 5 类 × 20 s × 25 fps = **2 500 帧**；IMU 每段 30 s @20 Hz，切 **5 个 (200,3) 窗口** |
-| 关键点 | COCO-17，YOLOv8n-Pose 输出，归一化到像素坐标 + 置信度 |
+| 关键点 | COCO-17，YOLO-Pose（仓库实际权重 `models/yolo11n-pose.onnx`；契约/任务卡历史表述为 YOLOv8n-Pose，二者接口一致，均为 nano 版）输出，归一化到像素坐标 + 置信度 |
 | 输出 | `VisionOut`（6 字段，每帧一条），JSON / JSONL |
 | 处理链 | 解码 → 姿态关键点 → 几何规则 → 5 种时序滤波 → `VisionOut` |
 | 自检 | `python data/scripts/validate_demo_data.py`（按 L1 契约逐条校验） |
@@ -166,7 +166,11 @@ shoulders      = 对肩中点同样聚类
 person_count   = min(8, max(heads, shoulders))
 若两者都为 0  → 回退到检测框数（并记 note）
 最后 3 帧中值滤波，消掉单帧漏检
+短时漏检保持：检测人数归零且距上次非零 ≤ quality.hold_sec（默认 0.6 s）→ 沿用上一稳定人数；
+              超时立即归零（防止把真实离开拖住）
 ```
+
+> 保持只处理「整段归零」；部分减少（真的有人走出去）不拖，交给 3 帧中值滤波。
 
 ### 4.4 倒地（`fall_prob`）
 
@@ -228,6 +232,10 @@ keypoints_ok = 可用人数 ≥ ⌈0.5 × 检出人数⌉
 `keypoints_ok=False` 时，B 必须降级为"只看人数 + dwell"，不许用 `fall_prob`。
 这是 A→B 的**降级开关**，写进接口文档。
 
+> 2026-12-11 起，A 侧自己也遵守这条：`fall_prob` / `door_approach` **只允许质量合格的人**
+> 参与计算；被拦下的人记 `quality_gated=N`，没有合格人时已有概率按时间衰减。
+> 测试：`tests/test_vision_quality.py`。
+
 ---
 
 ## 5. IMU 数据
@@ -276,6 +284,11 @@ az_n = clip((az − 9.81) / 6, -1, 1)
 | **场景级弱标签** | `data/labels/demo_<case>.json` | `event_type` / `urgency` / `trapped` / `people_max` | B 做五分类评测、C 做 PPT |
 | **逐帧真值** | `data/processed/demo_<case>_gt.json` | 每帧 `person_count` / `fallen` / `door_contact` / 在场人员 | A 的回归测试、指标量化 |
 | **关键点（自动）** | `common/demo_data/demo_<case>_kpts.jsonl` | 每帧每人 17 个点 + 置信度 | 推理（合成场景）与误差分析 |
+| **真实素材段级真值** | `data/labels/real_<case>.json` | `source_kind` / `gt.person_count` / `gt.fall_onset_sec` / `fall_present_to_end` | `data/scripts/eval_real_video.py`（真实 ONNX 评测） |
+
+**真实素材真值必须人工写**：`eval_real_video.py` 只读标签、不生成标签；标签文件纳入版本管理，
+格式固定为 `{case, video, source_kind, source_note, label_method, gt:{person_count, fall_onset_sec, fall_present_to_end, door_contact}}`。
+`source_kind` 目前取 `rendered` / `real_camera_screen_recording`，**不允许把渲染素材写成 real_camera**。
 
 **为什么用弱标签**：困人这件事**没有公开数据集**，逐帧标 2500 帧也不现实。
 场景级标签 + 规则层的可解释判据，是 15 天内唯一合理的选择；
@@ -361,6 +374,23 @@ python vision/onnx_export.py --verify --image data/processed/external/bus.jpg
 `results/onnx_parity.json`：83 个关键点、**mean 0.073 px / p95 0.248 px / max 0.272 px**（目标 <1 px，通过）。
 导出后部署环境只需要 `onnxruntime`，不需要 torch（详见 `docs/A_ONNX_ASCEND.md`）。
 
+### 8.5 真实/非合成素材评测（2026-12-11 新增）
+
+```bash
+python data/scripts/eval_real_video.py
+```
+
+产出 `results/real_video_eval.md/.json` 与逐帧推理日志 `results/real_video_<case>_vision.jsonl`。
+口径：人数 MAE / 完全命中 / ±1 命中；倒地帧级 precision / recall / FPR / FNR（`fall_prob>0.7`）；
+告警延迟；端到端 FPS 与模型单帧延迟；关键点可用率。
+
+| case | 数据来源 | 帧数 | 人数 MAE | 倒地召回 | 告警延迟 | 说明 |
+|---|---|---|---|---|---|---|
+| `real_faint_rendered` | 渲染场景（非实拍） | 500 | 1.43 | 0.00 | — | 风格化人体，YOLO 检不出倒地者；**如实保留失败结果** |
+| `real_cam_portrait` | 真实监控（手机录屏） | 143 | 0.00 | 0.355 | 2.3 s | 1 人、人数全对；倒地延迟 2.3 s |
+
+> ⚠️ 样本只有 2 段（643 帧），都**不是现场采集的电梯实拍数据集**；指标只用于暴露问题。
+
 ---
 
 ## 9. 局限与偏差（主动写，不等评委问）
@@ -374,6 +404,7 @@ python vision/onnx_export.py --verify --image data/processed/external/bus.jpg
 | **样本量小** | 5 段、2 500 帧，统计意义有限 | 主动声明"在自建场景库上测得"，不说"准确率 95%" |
 | **关键点抖动** | 逆光 + 鱼眼畸变导致腕/踝抖动剧烈 | 时序滤波（3 s 投票 / 1 s 持续）+ 跳帧复用，是解法而不是掩盖 |
 | **遮挡** | 人多时下半身不可见，倒地判据退化 | `keypoints_ok=False` 显式降级，让 B 只用人数 + dwell |
+| **sidecar ≠ 真实检出** | 有 `<case>_kpts.jsonl` 时，`infer_video` / 上传链路会**优先读 sidecar**，看板显示的人数与倒地可能来自 sidecar 而非当前视频的 YOLO 推理（实测同一段视频：sidecar 2 人，真实 ONNX 前 10 s 0 人、之后 1 人） | 任何展示/报告注明关键点来源；真实评测固定 `--backend onnx`；建议 C 侧接口增 `kpts_source` 字段 |
 
 ---
 
@@ -435,10 +466,11 @@ python vision/infer.py --case demo_faint --backend yolo
 | `fall.window_sec` | 3.0 | 倒地投票窗口 | 更稳、响应更慢 |
 | `fall.vote_ratio` | 0.70 | 窗口内需占比 | 更难触发 |
 | `fall.hip_drop_ratio` | 0.50 | 髋高比（防蹲下） | 更多蹲姿被放过 |
-| `door.near_ratio` | 0.28 | 距门缝多近算"贴" | 更容易判贴门 |
+| `door.near_ratio` | 0.12 | 距门缝多近算"贴" | 更容易判贴门 |
 | `door.persist_sec` | 1.0 | 手需持续时长 | 更抗抖、响应更慢 |
 | `crowd.saturation` | 0.55 | 面积占比满员值 | 拥挤度更敏感 |
 | `quality.min_visible_kpts` | 8 | 判"可信"的可见点数 | 更容易判不可信（降级） |
+| `quality.hold_sec` | 0.60 | 人数整段归零时的保持时长 | 更抗漏检、但真实离开会晚 0.6 s 才归零 |
 
 门框 ROI：`vision/configs/rois/demo_cabin.json`（`roi=[940,94,288,516]`, `seam_x=1084`）。
 
@@ -449,6 +481,8 @@ python vision/infer.py --case demo_faint --backend yolo
 | 日期 | 变更 | 影响方 |
 |---|---|---|
 | 2026-11-17 | 初版：5 段合成场景库 + VisionOut 全链路 + 自检/回归/出图脚本 | A / B / C |
+| 2026-12-10 | `model.onnx` 默认路径统一为仓库实际权重 `models/yolo11n-pose.onnx` | A / C |
+| 2026-12-11 | 关键点质量门控（不合格不参与倒地/贴门）+ 人数短时保持 `quality.hold_sec`；新增真实素材评测 `data/scripts/eval_real_video.py` 与 `data/labels/real_*.json`；修正 `door.near_ratio` 文档值（0.12） | A / B / C |
 
 > 改 `common/schema.py` 或 `common/demo_data/` 的格式，**必须先在群里同步**，
 > 并同步更新本文件与 `00_协作总览与接口契约.md`。

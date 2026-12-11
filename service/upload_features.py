@@ -89,6 +89,7 @@ def _detect_tta(detector: Any, image: Any) -> Tuple[List[Any], List[Any]]:
     for scale in TTA_SCALES:
         if scale == 1.0:
             view = image
+            x0 = y0 = 0
         else:
             cw, ch = int(w / scale), int(h / scale)
             if cw <= 8 or ch <= 8:
@@ -96,6 +97,20 @@ def _detect_tta(detector: Any, image: Any) -> Tuple[List[Any], List[Any]]:
             x0, y0 = (w - cw) // 2, (h - ch) // 2
             view = cv2.resize(image[y0:y0 + ch, x0:x0 + cw], (w, h))
         boxes, kpts = detector.detect(view)
+        if scale != 1.0:
+            # 放大路必须把坐标回映射回原图，否则同一个人被当成不同位置的多个人，
+            # 关键点也会整体偏移到画面外。view 是原图 [y0:y0+ch, x0:x0+cw] 放大 scale 倍。
+            mapped_boxes = []
+            for box in boxes:
+                bx, by, bw_, bh_ = (float(v) for v in box[:4])
+                mapped_boxes.append([bx / scale + x0, by / scale + y0, bw_ / scale, bh_ / scale])
+            mapped_kpts = []
+            for kp in kpts:
+                mapped_kpts.append([
+                    [float(p[0]) / scale + x0, float(p[1]) / scale + y0, float(p[2])]
+                    for p in kp
+                ])
+            boxes, kpts = mapped_boxes, mapped_kpts
         pairs.extend(zip(boxes, kpts))
     if TTA_FLIP:
         boxes, kpts = detector.detect(cv2.flip(image, 1))
@@ -595,12 +610,22 @@ class Cv2PoseBackend:
                             roi_source = door.source
                     boxes, kpts = _detect_tta(detector, image)
                     # 人数去噪：丢掉过小的残框，再取最近 5 个采样帧的中位数（压住单帧漏检）
+                    # 另外过滤手机录屏里的 UI 元素（头像/按钮/水印）：这类框贴着画面边缘、
+                    # 面积偏小、关键点可见数又少。真实电梯里的人几乎不会正正好好贴边站。
                     min_area = 0.002 * float(width * height)
-                    valid_pairs = [
-                        (box, kp)
-                        for box, kp in zip(boxes, kpts)
-                        if float(box[2]) * float(box[3]) >= min_area
-                    ]
+                    valid_pairs = []
+                    for box, kp in zip(boxes, kpts):
+                        bx, by, bw_, bh_ = (float(v) for v in box[:4])
+                        if bw_ * bh_ < min_area:
+                            continue
+                        visible = sum(1 for p in kp if float(p[2]) > vcfg.fall.kpt_conf)
+                        near_edge = (bx <= 0.02 * width or by <= 0.02 * height
+                                     or bx + bw_ >= 0.98 * width or by + bh_ >= 0.98 * height)
+                        # 贴边且面积小于画面 3% 的，判为手机录屏的 UI 元素（头像/按钮/水印），
+                        # 正常乘梯的人即便贴边也不会这么小。真人倒地时躯干横向也远超 3%。
+                        if near_edge and bw_ * bh_ < 0.03 * float(width * height):
+                            continue
+                        valid_pairs.append((box, kp))
                     count_window.append(min(PERSON_COUNT_MAX, len(valid_pairs)))
                     ordered_counts = sorted(count_window)
                     merged = FallFeatures()

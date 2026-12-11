@@ -32,7 +32,7 @@ from .geometry import (
     mean_conf,
     visible_mask,
 )
-from .temporal import DoorFilter, EmaSmoother, FallFilter, MedianCounter
+from .temporal import CountHolder, DoorFilter, EmaSmoother, FallFilter, MedianCounter
 
 __all__ = ["VisionEngine", "FrameResult"]
 
@@ -72,6 +72,7 @@ class VisionEngine:
         self.fall_filter = FallFilter(self.cfg.fall)
         self.door_filter = DoorFilter(self.cfg.door)
         self.counter = MedianCounter(3)
+        self.counter_holder = CountHolder(self.cfg.quality.hold_sec)
         self.crowd_smoother = EmaSmoother(0.35)
 
         self.last_result: Optional[FrameResult] = None
@@ -89,6 +90,7 @@ class VisionEngine:
         self.fall_filter.reset()
         self.door_filter.reset()
         self.counter.reset()
+        self.counter_holder.reset()
         self.crowd_smoother.reset()
         self.frames_seen = 0
         self.last_result = None
@@ -114,7 +116,11 @@ class VisionEngine:
 
         # ---- 人数 --------------------------------------------------------
         raw_count, count_note = self._raw_person_count(persons)
-        person_count = self.counter.push(raw_count)
+        held_count, held = self.counter_holder.push(int(ts), raw_count)
+        if held:
+            hold_note = f"短时漏检：保持 {held_count} 人（<= {cfg.quality.hold_sec}s）"
+            count_note = f"{count_note}；{hold_note}" if count_note else hold_note
+        person_count = self.counter.push(held_count)
         if count_note:
             notes.append(count_note)
 
@@ -123,12 +129,17 @@ class VisionEngine:
         keypoints_ok = self._keypoints_ok(persons, usable)
         if not keypoints_ok:
             notes.append("keypoints_unreliable")
+        # 关键点质量不合格的人不参与高风险判定（倒地 / 贴门）；
+        # 宁可这一帧判不出来，也不能拿抖动的手腕/肩髋去制造紧急告警。
+        gated_out = len(persons) - len(usable)
+        if gated_out > 0:
+            notes.append(f"quality_gated={gated_out}：关键点不足，不参与倒地/贴门判定")
 
         # ---- 倒地 --------------------------------------------------------
         fall_state = {}
         fall_prob = 0.0
-        if persons:
-            features = [fall_features(person, cfg.fall) for person in persons]
+        if usable:
+            features = [fall_features(person, cfg.fall) for person in usable]
             suspect = any(f.suspect for f in features)
             evaluable = any(f.evaluable for f in features)
             lead = max(
@@ -143,19 +154,21 @@ class VisionEngine:
             fall_state = self.fall_filter.state.as_dict()
             fall_state["crouch_like"] = any(f.crouch_like for f in features)
         else:
+            # 没有质量合格的人：不给倒地证据，让已有概率按时间自然衰减/解除。
             fall_prob = self.fall_filter.update(ts, FallFeatures())
+            if persons:
+                fall_state = self.fall_filter.state.as_dict()
 
         # ---- 贴门 --------------------------------------------------------
         door_raw = 0.0
-        if persons:
-            for person in persons:
-                score, _hits = door_features(
-                    person,
-                    self.roi,
-                    cfg_wrist_conf=cfg.door.wrist_conf,
-                    near_ratio=cfg.door.near_ratio,
-                )
-                door_raw = max(door_raw, score)
+        for person in usable:
+            score, _hits = door_features(
+                person,
+                self.roi,
+                cfg_wrist_conf=cfg.door.wrist_conf,
+                near_ratio=cfg.door.near_ratio,
+            )
+            door_raw = max(door_raw, score)
         door_approach = self.door_filter.update(ts, door_raw)
 
         # ---- 拥挤度 ------------------------------------------------------
@@ -250,6 +263,10 @@ class VisionEngine:
             "keypoints_ok": {
                 "min_visible_kpts": cfg.quality.min_visible_kpts,
                 "min_mean_conf": cfg.quality.min_mean_conf,
-                "rule": "可用人数 >= ceil(0.5 * 检出人数)",
+                "rule": "可用人数 >= ceil(0.5 * 检出人数)；不合格的人不参与倒地/贴门判定",
+            },
+            "person_count_hold": {
+                "hold_sec": cfg.quality.hold_sec,
+                "rule": "检测人数归零且不足 hold_sec 时沿用上一稳定值，超时归零",
             },
         }

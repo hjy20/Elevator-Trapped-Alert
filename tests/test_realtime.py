@@ -173,9 +173,11 @@ class PayloadTest(unittest.TestCase):
             "frame_seq", "last_frame_ts", "width", "height", "reconnect_count",
             "last_gap_ms", "person_count", "fall_prob", "fall", "stuck_at_door",
             "door_approach", "door_roi", "door_box", "door_conf", "dwell_live_sec",
-            "trap_door", "trap_persons",
+            "trap_door", "trap_persons", "kpts_source",
         }
         self.assertEqual(set(payload.keys()), expected)
+        # L0 无姿态：live 不能自称有关键点来源
+        self.assertIsNone(payload["kpts_source"])
         self.assertEqual(payload["feature_mode"], rt.FEATURE_MODE_L0)
         self.assertEqual(payload["watermark"], rt.WATERMARK)
         self.assertIn("未启用姿态模型", payload["note"])

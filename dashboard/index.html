@@ -4,290 +4,9 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>电梯困人主动预警 · 监控看板</title>
-<style>
-  :root {
-    --bg: #0b0f14;
-    --panel: #151d26;
-    --panel-2: #1d2833;
-    --line: #2b3846;
-    --text: #eef4fb;
-    --muted: #a8b6c5;
-    --u0: #9fb0c0;
-    --u1: #e9c25c;
-    --u2: #ff9a55;
-    --u3: #ff7a7a;
-    --ok: #4cd07a;
-    --warn-bg: #2a1f12;
-    --warn-line: #5a4322;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; }
-  body {
-    background: var(--bg); color: var(--text);
-    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
-    padding: 18px 26px 22px; display: flex; flex-direction: column; gap: 14px;
-  }
-  h1 { font-size: 25px; font-weight: 600; margin: 0; letter-spacing: 1px; }
-  h2 { font-size: 16px; font-weight: 500; margin: 0; letter-spacing: .5px; }
-
-  .topbar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-            padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-  .brand { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
-  .sub { font-size: 14px; color: var(--muted); }
-  .status-cluster { margin-left: auto; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-  .conn { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
-  .dot.on { background: var(--ok); }
-  .dot.warn { background: var(--u1); }
-  .dot.off { background: var(--u3); }
-  .fresh { font-size: 13px; color: var(--muted); }
-  .fresh.warn { color: var(--u1); }
-  .clock { font-family: Consolas, "Courier New", monospace; font-size: 16px; color: var(--muted); }
-
-  .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
-  .card.primary { border-color: #4a3a22; box-shadow: inset 3px 0 0 var(--u2); }
-  .card .label { font-size: 14px; color: var(--muted); margin-bottom: 6px; }
-  .card .value { font-size: 38px; font-weight: 600; line-height: 1; }
-  .card.primary .value { color: var(--u2); }
-  .card .unit { font-size: 14px; color: var(--muted); margin-left: 4px; }
-  .card .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
-
-  .statusbar { display: flex; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
-  .tag { background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; padding: 4px 12px; }
-  .tag.warn { color: var(--u1); border-color: var(--warn-line); background: var(--warn-bg); }
-
-  .grid { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
-          grid-template-rows: minmax(0, 1fr); gap: 14px; flex: 1; min-height: 0; }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-           display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  /* hidden 必须真正不参与布局/命中：.panel 的 display:flex 会覆盖浏览器默认的 [hidden]{display:none}，
-     否则关闭后的上传面板会透明地盖住现场画面，导致「标定门区」「点画面」都点不到。 */
-  [hidden] { display: none !important; }
-  .panel-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px;
-                border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-  .muted { color: var(--muted); font-size: 13px; }
-
-  .tabs { display: flex; gap: 6px; }
-  .tabs button { background: transparent; color: var(--muted); border: 1px solid var(--line);
-                 border-radius: 8px; padding: 6px 14px; font-size: 14px; cursor: pointer;
-                 font-family: inherit; }
-  .tabs button[aria-selected="true"] { color: var(--text); border-color: var(--muted); background: var(--panel-2); }
-
-  .list { padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
-          flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-  /* 关键：列容器可滚动时，子项不能被 flex 压缩——否则告警卡被挤成一条 30px 的细缝 */
-  .list > *, .devices > *, .up-items > * { flex: 0 0 auto; }
-  .alert { display: grid; grid-template-columns: 6px 132px minmax(0, 1fr) auto; gap: 0;
-           background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
-           overflow: hidden; transition: border-color .18s ease, transform .18s ease; }
-  .alert:hover { border-color: #33445e; }
-  .alert[data-urgency="3"] { border-color: #6a2a2a; }
-  .alert.is-new { animation: flash 3s ease-out; }
-  .shot { display: flex; align-items: center; justify-content: center; overflow: hidden;
-          min-height: 92px; background: #0a1120;
-          border-left: 1px solid var(--line); border-right: 1px solid var(--line);
-          text-decoration: none; }
-  .shot img { width: 100%; height: 100%; object-fit: cover; display: none; }
-  .shot.has-img img { display: block; }
-  .shot.has-img .ph { display: none; }
-  .shot .ph { font-size: 12px; color: var(--muted); text-align: center; padding: 0 8px; line-height: 1.5; }
-  .stripe { background: var(--u0); }
-  .body { padding: 12px 16px; min-width: 0; }
-  .row1 { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .u-icon { font-size: 20px; line-height: 1; color: var(--u0); }
-  .floor { font-size: 30px; font-weight: 600; line-height: 1; min-width: 64px; }
-  .event { font-size: 19px; font-weight: 600; }
-  .badge { font-size: 13px; padding: 2px 10px; border-radius: 6px; border: 1px solid currentColor; }
-  .tag-trapped { font-size: 12px; color: var(--u3); border: 1px solid #6a2a2a;
-                 background: #2a1515; border-radius: 6px; padding: 2px 8px; }
-  .meta { font-size: 14px; color: var(--muted); }
-  .row2 { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
-  .row3 { margin-top: 6px; }
-  .device { font-size: 12px; color: var(--muted); font-family: Consolas, monospace; }
-  .link-btn { background: transparent; color: var(--muted); border: 1px dashed var(--line);
-              border-radius: 6px; padding: 3px 10px; font-size: 13px; cursor: pointer; font-family: inherit; }
-  .link-btn:hover { color: var(--text); border-color: var(--muted); }
-  .reasons { display: flex; gap: 6px; flex-wrap: wrap; }
-  .reasons code { font-family: Consolas, "Courier New", monospace; font-size: 12.5px;
-                  background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
-                  padding: 3px 8px; color: #c7d4e2; max-width: 100%; overflow-wrap: anywhere; }
-  .side { padding: 12px 14px; display: flex; align-items: center; }
-  .ack { background: transparent; color: var(--text); border: 1px solid var(--line);
-         border-radius: 8px; padding: 9px 14px; font-size: 14px; cursor: pointer;
-         font-family: inherit; white-space: nowrap; }
-  .ack:hover { border-color: var(--muted); background: var(--panel); }
-  .ack.confirming { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
-  .ack:disabled { opacity: .65; cursor: progress; }
-  #clearAlerts { margin-left: auto; }
-  #clearAlerts.confirming { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
-  #clearAlerts:disabled { opacity: .65; cursor: progress; }
-
-  .devices { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
-  .lm-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px 14px; }
-  .lm-item { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
-  .lm-item span { display: block; font-size: 12px; color: var(--muted); }
-  .lm-item b { display: block; font-size: 19px; line-height: 1.3; font-variant-numeric: tabular-nums; }
-  .lm-item b.hot { color: var(--u3); }
-  .lm-item b.warn { color: var(--u2); }
-  .dev { display: flex; align-items: center; gap: 10px; padding: 10px 12px;
-         background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; }
-  .dev .name { font-family: Consolas, monospace; font-size: 13.5px; }
-  .dev .state { font-size: 12px; border-radius: 6px; padding: 2px 8px; border: 1px solid currentColor; }
-  .dev.online .state { color: var(--ok); }
-  .dev.offline .state { color: var(--u1); }
-  .dev .seen { margin-left: auto; font-size: 12px; color: var(--muted); }
-
-  .empty { color: var(--muted); font-size: 15px; padding: 34px; text-align: center;
-           border: 1px dashed var(--line); border-radius: 10px; }
-
-  footer { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted);
-           border-top: 1px solid var(--line); padding-top: 10px; }
-  .legend { display: inline-flex; align-items: center; gap: 6px; }
-
-  button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--u1); outline-offset: 2px; }
-  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-
-  @keyframes flash { 0% { box-shadow: 0 0 0 2px var(--u2); } 100% { box-shadow: none; } }
-
-  @media (min-width: 1200px) {
-    body { height: 100vh; overflow: hidden; }
-    .list, .devices { overflow: auto; }
-    .grid { min-height: 0; }
-  }
-
-  /* 全屏投屏：解除「一屏锁定」，内容超出时可整页滚动，避免主体被裁且无法滚动 */
-  html:fullscreen, html:-webkit-full-screen { overflow: auto; }
-  html:fullscreen body, html:-webkit-full-screen body {
-    height: auto; min-height: 100vh; overflow: visible;
-  }
-  html:fullscreen .grid, html:-webkit-full-screen .grid { flex: 1 0 auto; }
-  html:fullscreen .list, html:fullscreen .devices,
-  html:-webkit-full-screen .list, html:-webkit-full-screen .devices {
-    overflow: visible; max-height: none; flex: 0 0 auto;
-  }
-  @media (max-width: 1199px) {
-    .grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
-    .list, .devices { overflow: visible; flex: 0 0 auto; }
-  }
-  @media (max-width: 768px) {
-    body { padding: 12px; gap: 10px; }
-    h1 { font-size: 20px; }
-    .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .card .value { font-size: 30px; }
-    .alert { grid-template-columns: 5px minmax(0, 1fr); }
-    .shot { display: none; }
-    .side { grid-column: 1 / -1; justify-content: flex-end; padding-top: 0; }
-    .floor { font-size: 24px; }
-    .status-cluster { width: 100%; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation: none !important; transition: none !important; }
-  }
-
-  .side-col { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
-  .side-col > .panel { min-height: 0; }
-  .cam-panel { flex: 0 0 auto; }
-  .cam-sel { margin-left: auto; background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
-             border-radius: 8px; padding: 5px 8px; font-family: inherit; font-size: 13px; max-width: 62%; }
-  .cam-state { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
-               padding: 3px 9px; white-space: nowrap; }
-  .cam-state.on { color: var(--ok); border-color: #245138; }
-  .cam-state.warn { color: var(--u1); border-color: var(--warn-line); background: var(--warn-bg); }
-  .cam-state.off { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
-  #camModeBtn.mode-live { color: var(--ok); border-color: #245138; }
-  .cam-media { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #070b10; overflow: hidden; }
-  @supports not (aspect-ratio: 16 / 9) { .cam-media { height: 0; padding-top: 56.25%; } }
-  .cam-media video, .cam-media canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
-  .cam-media video { object-fit: contain; background: #070b10; }
-  .cam-media canvas { pointer-events: none; }
-  .cam-badge { position: absolute; top: 8px; left: 8px; font-size: 12px; line-height: 1.55; color: var(--text);
-               background: rgba(6, 10, 14, .82); border: 1px solid rgba(43, 56, 70, .9); border-radius: 8px;
-               padding: 5px 9px; max-width: 80%; }
-  .cam-wm { position: absolute; right: 8px; bottom: 8px; font-size: 12px; color: #e6eef7;
-            background: rgba(6, 10, 14, .82); padding: 2px 7px; border-radius: 6px; }
-  .cam-big-exit { display: none; position: absolute; top: 10px; right: 10px; z-index: 4;
-                 padding: 6px 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .35);
-                 background: rgba(8, 12, 18, .8); color: #fff; font-size: 13px; cursor: pointer; }
-  #camPanel.cam-big { position: fixed; inset: 0; z-index: 95; margin: 0; border: 0; border-radius: 0;
-                     background: #03060a; display: flex; flex-direction: column; }
-  #camPanel.cam-big .cam-media { flex: 1 1 auto; height: auto; max-height: none; aspect-ratio: auto; min-height: 0; }
-  #camPanel.cam-big .cam-big-exit { display: block; }
-  #camPanel.cam-big .cam-badge { font-size: 14px; }
-  html.cam-big-lock, body.cam-big-lock { overflow: hidden; }
-  .cam-ctrl { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-top: 1px solid var(--line); }
-  .cam-ctrl .link-btn { min-height: 30px; }
-  .cam-msg { font-size: 12.5px; color: var(--muted); padding: 0 12px 10px; min-height: 18px; }
-  .cam-media.cam-hit { outline: 3px solid var(--u1); outline-offset: -3px; }
-  @media (max-width: 1199px) {
-    .side-col { order: -1; }
-    .cam-media { max-height: 260px; }
-  }
-  @media (max-width: 768px) {
-    .cam-ctrl .link-btn { min-height: 44px; }
-    .cam-media { max-height: 200px; }
-    .cam-sel { max-width: 100%; }
-  }
-
-  /* === UP style === */
-  body.modal-open { overflow: hidden; }
-  /* 上传弹窗：整屏遮罩 + 居中卡片，标题栏与内容拼成一张卡 */
-  .upload-panel { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column;
-                  gap: 0; padding: 34px 18px 44px; overflow-y: auto; overscroll-behavior: contain;
-                  background: rgba(5, 9, 16, .78);
-                  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
-                  border: 0; border-radius: 0; }
-  .upload-panel > .panel-head { width: min(1080px, 100%); margin: 0 auto; align-items: center;
-                  background: var(--panel); border: 1px solid var(--line); border-bottom: 0;
-                  border-radius: 14px 14px 0 0; padding: 16px 22px; gap: 14px;
-                  position: sticky; top: 0; z-index: 1; }
-  .upload-panel > .panel-head h2 { font-size: 18px; }
-  .upload-panel > .panel-head .link-btn { margin-left: auto; }
-  .upload-panel > .upload-body { width: min(1080px, 100%); margin: 0 auto; background: var(--panel);
-                  border: 1px solid var(--line); border-radius: 0 0 14px 14px;
-                  padding: 18px 22px 22px; box-shadow: 0 24px 60px rgba(0, 0, 0, .45); }
-  .upload-body { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 4fr);
-                 gap: 20px; align-items: start; }
-  .upload-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-  .upload-form label { font-size: 13px; color: var(--muted); }
-  .upload-form input, .upload-form summary {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 8px; padding: 8px 10px; font-family: inherit; font-size: 14px; }
-  .upload-form details { border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px 8px; }
-  .upload-form summary { cursor: pointer; border: none; background: transparent; color: var(--muted);
-                         list-style: none; display: flex; align-items: center; }
-  .upload-panel button, .upload-panel input, .upload-panel summary, .upload-panel select { min-height: 44px; }
-  .upload-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px; }
-  .up-hint { font-size: 12px; color: var(--muted); }
-  .up-invalid { color: var(--u3); font-size: 13px; border: 1px solid #6a2a2a; background: #2a1515;
-                border-radius: 8px; padding: 8px 10px; }
-  .upload-progress { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-  .up-stage { font-size: 15px; }
-  .up-prog-label { font-size: 12px; color: var(--muted); margin-top: 4px; }
-  .up-bar { position: relative; height: 12px; background: var(--panel-2); border: 1px solid var(--line);
-            border-radius: 999px; overflow: hidden; }
-  .up-fill { display: block; height: 100%; width: 0%; background: var(--u2); transition: width .2s linear; }
-  .upload-result { grid-column: 1 / -1; border: 1px solid var(--line); border-radius: 10px;
-                   padding: 10px 12px; background: var(--panel-2); font-size: 13px;
-                   display: flex; flex-direction: column; gap: 6px; }
-  .upload-result.ok { border-color: #245138; }
-  .upload-result.err { border-color: #6a2a2a; }
-  .upload-list { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 8px; }
-  .up-list-head { display: flex; align-items: center; gap: 10px; }
-  .up-list-head .link-btn { margin-left: auto; }
-  .up-items { display: flex; flex-direction: column; gap: 8px; }
-  .up-item { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center;
-             border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
-             background: var(--panel-2); font-size: 12.5px; }
-  .up-item .up-name { font-family: Consolas, monospace; }
-  .up-item .up-st { border: 1px solid currentColor; border-radius: 6px; padding: 1px 7px; }
-  .up-item .up-act { margin-left: auto; display: flex; gap: 8px; }
-  .up-item .up-del.confirming { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
-  @media (max-width: 768px) {
-    .upload-body { grid-template-columns: 1fr; }
-    .upload-actions .ack, .upload-actions .link-btn, #upRefreshList { width: 100%; }
-  }
-</style>
+<link rel="stylesheet" href="css/style.css" />
+<link rel="stylesheet" href="css/ops.css" />
+<link rel="icon" href="css/icon.svg" type="image/svg+xml" />
 </head>
 <body>
 <header class="topbar">
@@ -327,6 +46,7 @@
       <div class="tabs" role="tablist" aria-label="告警筛选">
         <button type="button" role="tab" id="tabActive" aria-selected="true" data-status="active">活动告警</button>
         <button type="button" role="tab" id="tabAcked" aria-selected="false" data-status="acked">已处置</button>
+        <button type="button" role="tab" id="tabAll" aria-selected="false" data-status="all">全部记录</button>
       </div>
       <span id="listMeta" class="muted"></span>
       <button id="clearAlerts" type="button" class="link-btn" aria-label="一键删除全部告警记录（含已处置）" title="删除全部告警（活动 + 已处置），不可恢复">一键删除</button>
@@ -358,6 +78,10 @@
         <button id="camBigBtn" type="button" class="link-btn" aria-pressed="false" aria-label="放大查看视频">放大</button>
         <span id="camTime" class="muted">00:00 / 00:00</span>
       </div>
+      <div class="cam-recog" aria-label="识别状态">
+        <span>识别状态</span><b id="camRecogState">—</b>
+        <span id="camRecogInfo">—</span>
+      </div>
       <div id="camMsg" class="cam-msg" role="note"></div>
     </section>
 
@@ -375,6 +99,65 @@
     </section>
   </div>
 </div>
+
+<!-- === 增强分析区：AI 分析 / 数据分析 / 设备管理 / 系统状态 === -->
+<section class="ops-grid" aria-label="运行态势">
+  <section class="panel ai-panel" aria-label="AI 分析">
+    <div class="panel-head">
+      <h2>AI 分析</h2>
+      <span id="aiSrc" class="muted">—</span>
+    </div>
+    <div class="ai-score-grid">
+      <div class="ai-score"><span>人数</span><b id="aiPersons">—</b><i class="ai-bar"><u id="aiBarPersons"></u></i></div>
+      <div class="ai-score"><span>倒地概率</span><b id="aiFall">—</b><i class="ai-bar"><u id="aiBarFall"></u></i></div>
+      <div class="ai-score"><span>贴门程度</span><b id="aiDoor">—</b><i class="ai-bar"><u id="aiBarDoor"></u></i></div>
+      <div class="ai-score"><span>拥挤程度</span><b id="aiCrowd">—</b><i class="ai-bar"><u id="aiBarCrowd"></u></i></div>
+    </div>
+    <div id="aiVerify" class="ai-verify">关键点质量：—</div>
+    <div id="aiSrcLine" class="ai-verify ai-src">数据来源：现场画面当前帧（/api/v1/camera/kpts）· 关键点来源：— · IMU 传感器：未接入 · 暂无数据（当前为视觉单通道判定）</div>
+  </section>
+
+  <section class="panel analytics-panel" aria-label="数据分析">
+    <div class="panel-head">
+      <h2>数据分析</h2>
+      <span class="muted">近 24 小时真实告警 · 每 10 秒刷新</span>
+    </div>
+    <div class="analytics-body">
+      <div class="chart-block">
+        <div class="chart-title">告警趋势（按小时）</div>
+        <canvas id="trendChart" aria-label="近 24 小时告警趋势"></canvas>
+      </div>
+      <div class="chart-block">
+        <div class="chart-title">事件统计（按类型）</div>
+        <canvas id="eventChart" aria-label="事件类型统计"></canvas>
+      </div>
+    </div>
+    <div id="chartLegend" class="chart-legend"></div>
+  </section>
+
+  <section class="panel device-panel" aria-label="设备管理">
+    <div class="panel-head">
+      <h2>设备管理</h2>
+      <span class="muted">点击切换监控电梯</span>
+    </div>
+    <div id="deviceList" class="device-list"><div class="empty">加载中…</div></div>
+  </section>
+
+  <section class="panel sys-panel" aria-label="系统状态">
+    <div class="panel-head">
+      <h2>系统状态</h2>
+      <span class="muted">视觉 / IMU / 数据 / 缓存 / 视频流 实时自检</span>
+    </div>
+    <div id="sysGrid" class="sys-grid">
+      <div class="sys-item" data-key="model"><i></i><span>视觉感知</span><b>—</b></div>
+      <div class="sys-item" data-key="imu"><i></i><span>IMU 传感</span><b>—</b></div>
+      <div class="sys-item" data-key="db"><i></i><span>数据库</span><b>—</b></div>
+      <div class="sys-item" data-key="cache"><i></i><span>缓存</span><b>—</b></div>
+      <div class="sys-item" data-key="stream"><i></i><span>视频流</span><b>—</b></div>
+    </div>
+    <div id="sysDetail" class="sys-detail">—</div>
+  </section>
+</section>
 
 <section id="uploadPanel" class="panel upload-panel" aria-label="上传视频" hidden>
   <div class="panel-head">
@@ -447,11 +230,14 @@
   <span class="legend"><span aria-hidden="true" style="color:var(--u1)">▲</span>1 关注</span>
   <span class="legend"><span aria-hidden="true" style="color:var(--u2)">◆</span>2 告警</span>
   <span class="legend"><span aria-hidden="true" style="color:var(--u3)">✚</span>3 紧急</span>
-  <span>每 2 秒轮询 · 同一事件活动告警只留一条（30 秒防抖）· 断网自动降级 sqlite + memory</span>
+  <span>每 2 秒轮询 · 同一事件活动告警只留一条（30 秒防抖）· 断网自动降级 sqlite + memory · 告警数据来源：/api/v1/alerts（边缘 Decision 上报）</span>
 </footer>
 
 <div id="live" class="sr-only" aria-live="polite" role="status"></div>
 
+<script src="js/charts.js"></script>
+<script src="js/video.js"></script>
+<script src="js/dashboard.js"></script>
 <script>
 "use strict";
 
@@ -485,9 +271,18 @@ const $ = (id) => document.getElementById(id);
 const listEl = $("list");
 
 let currentStatus = "active";
+// 三个视图各有空态文案：活动/已处置/全部记录，避免共用一句造成误导。
+const EMPTY_TEXT = {
+  active: "当前无活动告警 · 系统运行正常",
+  acked: "暂无已处置告警",
+  all: "暂无告警记录 · 尚无历史事件"
+};
 let nodesById = new Map();
 let lastIds = new Set();
 let listEmpty = null;
+// HTML 初始占位「正在连接…」收编为空态节点统一管理，
+// 否则空清单时它会和「当前无活动告警」同屏出现。
+if (listEl) { listEl.textContent = ""; ensureListEmpty("正在连接…"); }
 let connState = "init";
 let lastOkAt = 0;
 let failCount = 0;
@@ -542,6 +337,64 @@ function lmClear(label) {
   for (const id of ["lmFall", "lmDoor", "lmDwell", "lmDoorState", "lmState"]) {
     lmSet(id, "—");
   }
+}
+
+// === 当前画面识别数据对外发布 ===
+// 现场画面（识别状态/实时指标）与下方「AI 分析」必须看同一份数据：
+// 上一版 AI 分析单独读 /camera/live，回放时读到的却是没在采集的实时线程，
+// 于是出现「画面已识别 2 人、AI 分析 0 人」。这里把当前帧的视觉分数发布一次，
+// 两个区都只消费它，不再各拉各的。
+function pdKpCount(persons) {
+  let n = 0;
+  (persons || []).forEach((p) => {
+    (p.keypoints || []).forEach((k) => { if (k && Number(k[2]) >= 0.3) n += 1; });
+  });
+  return n;
+}
+function pdPublish(data) {
+  window.PRO_DASH_VISION = data;
+  try { window.dispatchEvent(new CustomEvent("prodash:vision", { detail: data })); } catch (e) {}
+}
+// 回放：视频「当前帧」的 vision 直通（字段缺失就是缺失，不补 0）
+function pdPublishVideo(frame, label) {
+  const v = (frame && frame.vision) || null;
+  const persons = (frame && frame.persons) || [];
+  const count = v && v.person_count != null ? Number(v.person_count) : persons.length;
+  pdPublish({
+    ts: Date.now(), mode: "video", label: label || "回放",
+    source_id: camSource ? camSource.source_id : "",
+    device_id: camSource ? camSource.device_id : "",
+    frame: frame && frame.frame != null ? Number(frame.frame) : null,
+    person_count: count,
+    fall_prob: v && v.fall_prob != null ? Number(v.fall_prob) : null,
+    door_approach: v && v.door_approach != null ? Number(v.door_approach) : null,
+    crowded: v && v.crowded != null ? Number(v.crowded) : null,
+    keypoints: pdKpCount(persons),
+    keypoints_ok: v && v.keypoints_ok != null ? !!v.keypoints_ok : null,
+    // 关键点来源由 /camera/kpts 顶层字段给出（sidecar/upload_cache/空）：
+    // 回放件的骨架不是 YOLO 实时推理，看板必须如实标注。
+    kpts_source: camKptsSource || null
+  });
+}
+// 实时：/camera/live 内存快照（键集合稳定，REQ-RT-012/016）
+function pdPublishLive(d) {
+  pdPublish({
+    ts: Date.now(), mode: "live", label: "实时摄像头",
+    source_id: d.source_id || "", device_id: d.device_id || "",
+    frame: null,
+    person_count: typeof d.person_count === "number" ? d.person_count : 0,
+    fall_prob: d.fall_prob != null ? Number(d.fall_prob) : null,
+    // 门区未标定时 door_approach 不可解释，按「未知」处理而不是 0
+    door_approach: d.door_roi === "unidentified" ? null
+      : (d.door_approach != null ? Number(d.door_approach) : null),
+    crowded: null, keypoints: null, keypoints_ok: null,
+    kpts_source: d.kpts_source || null,
+    feature_mode: d.feature_mode || "", door_roi: d.door_roi || "",
+    dwell_live_sec: d.dwell_live_sec != null ? Number(d.dwell_live_sec) : null
+  });
+}
+function pdPublishIdle(label) {
+  pdPublish({ ts: Date.now(), mode: "idle", label: label || "无画面", person_count: null, kpts_source: null });
 }
 
 function fmtClock(ms) {
@@ -739,7 +592,7 @@ function updateAlert(node, item) {
   p.badge.style.borderColor = u.color;
   p.trappedTag.hidden = !item.trapped;
   toText(p.meta, (item.people_count || 0) + " 人 · 置信度 " +
-    Math.round((item.confidence || 0) * 100) + "% · " + relTime(item.ts));
+    Math.round((item.confidence || 0) * 100) + "% · " + fmtClock(item.ts || Date.now()) + " · " + relTime(item.ts));
   setReasonText(p.reasons, item.reason || []);
   toText(p.device, "设备 " + (item.device_id || "未知"));
   if (!p.reasons.hidden) {
@@ -816,9 +669,7 @@ function renderAlerts(items) {
     for (const [id, node] of nodesById) { node.remove(); lastIds.delete(id); }
     nodesById.clear();
     lastIds.clear();
-    ensureListEmpty(currentStatus === "active"
-      ? "当前无活动告警 · 系统运行正常"
-      : "暂无已处置告警");
+    ensureListEmpty(EMPTY_TEXT[currentStatus] || "暂无告警记录");
     toText($("listMeta"), "0 条");
     return;
   }
@@ -950,9 +801,7 @@ async function doClearAlerts() {
     lastIds.clear();
     alertCache.clear();
     clearListEmpty();
-    ensureListEmpty(currentStatus === "active"
-      ? "当前无活动告警 · 系统运行正常"
-      : "暂无已处置告警");
+    ensureListEmpty(EMPTY_TEXT[currentStatus] || "暂无告警记录");
     toText($("listMeta"), "0 条");
     $("live").textContent = n > 0 ? "已删除 " + n + " 条告警" : "没有可删除的告警";
     await refreshNow();
@@ -1082,7 +931,7 @@ let camSources = [], camSource = null, camState = "IDLE";
 // 全部画面源（含 demo）：告警缩略图要能用到演示源，不再只有上传件
 let allSources = [];
 let camInfo = { location: "—", eventType: "", confidence: null, urgency: 0, alertId: null };
-let camKpts = new Map(), camKptsStamp = 0, camKptsAt = 0, camSessionAt = 0, camAriaAt = 0;
+let camKpts = new Map(), camKptsStamp = 0, camKptsAt = 0, camKptsSource = "", camSessionAt = 0, camAriaAt = 0;
 let camRetry = 0, camRetryTimer = 0, camLastTime = -1, camAdvanceAt = 0;
 let camMode = "", camManual = false, camDrawAt = 0, camDrawnTime = -1, camDrawnStamp = -1;
 let camErrCode = "", camErrAt = 0, camErrCount = 0, camHitTimer = 0;
@@ -1330,10 +1179,13 @@ function camDraw() {
 }
 async function camFetchKpts() {
   if (!camSource) return;
+  // 窗口取 2 秒（48 帧）：比 1 秒轮询更宽，播放位置始终落在缓存内，
+  // 避免刷新间隙 camCurFrame() 落空导致识别状态/AI 分析闪一下 0 人。
   const start = Math.max(0, camFrameAt(camVideo.currentTime) - 6);
   try {
     const data = await camJson("/api/v1/camera/kpts?source_id=" + camEnc() +
-      "&from_frame=" + start + "&count=25");
+      "&from_frame=" + start + "&count=48");
+    camKptsSource = data && typeof data.kpts_source === "string" ? data.kpts_source : "";
     for (const row of data.items || []) camKpts.set(row.frame, row);
     while (camKpts.size > CAM_CACHE_MAX) camKpts.delete(camKpts.keys().next().value);
     camKptsStamp += 1;
@@ -1446,6 +1298,7 @@ function camLoadSource(sid) {
   camVideo.removeAttribute("src");
   camVideo.load();
   camKpts.clear();
+  camKptsSource = "";
   camKptsStamp += 1;
   camLastTime = -1;
   camAdvanceAt = 0;
@@ -1527,8 +1380,15 @@ function camLoop() {
   if (camState === "PLAYING" || camState === "STALLED" || camState === "PAUSED") {
     camText(camTimeEl, camClock(camVideo.currentTime) + " / " + camClock(camDur()));
     const curFrame = camCurFrame();
-    camText(camBadge, camBadgeText(curFrame));
-    lmUpdateVision(curFrame && curFrame.vision, camInfo.eventType ? "上传回放" : "画面回放");
+    // 当前帧短暂缺失（刷新间隙/切换源）时保留上一次有效读数，
+    // 不把空帧翻译成「0 人 / —」，避免识别条与分析区闪回空值。
+    if (curFrame) {
+      camText(camBadge, camBadgeText(curFrame));
+      lmUpdateVision(curFrame.vision, camInfo.eventType ? "上传回放" : "画面回放");
+      pdPublishVideo(curFrame, camInfo.eventType ? "上传回放" : "画面回放");
+    } else {
+      camKptsAt = 0; // 下一拍立刻补拉
+    }
   }
   if (camState === "PLAYING" && now - camKptsAt >= CAM_KPTS_MS) { camKptsAt = now; camFetchKpts(); }
   if (now - camSessionAt >= CAM_SESSION_POLL_MS) { camSessionAt = now; camHeartbeat(); }
@@ -1583,6 +1443,7 @@ async function camInit() {
   if (!camSources.length) {
     camSetState("IDLE", "暂无上传画面");
     camText(camMsgEl, "上传真实视频后可在此回放");
+    pdPublishIdle("暂无上传画面");
     return;
   }
   camFillSelect();
@@ -1842,6 +1703,7 @@ function rtLeave() {
   rtUpdateDoorBtn();
   if (camSource) camLoadSource(camSource.source_id);
   else { camSetState("IDLE", "暂无上传画面"); camText(camMsgEl, "上传真实视频后可在此回放"); }
+  pdPublishIdle("回放画面准备中");
 }
 
 function rtSetMode(mode, silent) {
@@ -1890,6 +1752,7 @@ function rtRefresh() {
       }
       if (RT_ON) {
         lmUpdateLive(d);
+        pdPublishLive(d);
         const doorKnown = d.door_roi && d.door_roi !== "unidentified";
         const doorPct = doorKnown ? Math.round((d.door_approach || 0) * 100) + "%" : "—";
         camText(camBadge, (d.device_id || "—") + " · " + (d.location || "—") + " · " +
@@ -1944,7 +1807,7 @@ const UP_ERR = {
   UP_LENGTH_REQUIRED: { http: 411, msg: "上传需声明文件大小", action: "重新选择文件后重试" },
   UP_TOO_LARGE: { http: 413, msg: "文件超过 200 MB 上限", action: "压缩或裁剪后重试" },
   UP_UNSUPPORTED_TYPE: { http: 415, msg: "只支持 MP4 视频", action: "转换为 MP4(H.264) 后重试" },
-  UP_NOT_DECODABLE: { http: 422, msg: "视频无法解码，请换 MP4(H.264)", action: "更换视频文件" },
+  UP_NOT_DECODABLE: { http: 422, msg: "视频无法处理（编码、时长或分辨率不合要求）", action: "请用 MP4(H.264)，长边≤1920、短边≤1080（横屏竖屏均可），时长 4 秒–10 分钟" },
   UP_TOO_SHORT: { http: 422, msg: "视频太短（至少 4 秒）", action: "上传至少 4 秒的视频" },
   UP_TOO_LONG: { http: 422, msg: "视频超过 10 分钟", action: "裁剪到 10 分钟内" },
   UP_NOT_FOUND: { http: 404, msg: "上传记录不存在或已过期", action: "刷新清单后重试" },
@@ -2613,5 +2476,6 @@ try {
 } catch (e) {}
 // === UP-END ===
 </script>
+<script src="js/ops.js"></script>
 </body>
 </html>
