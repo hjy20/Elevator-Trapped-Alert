@@ -14,6 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DASH = ROOT / "dashboard"
 PAGE = DASH / "index.html"
+CSS_FILES = (DASH / "css" / "style.css",)
+JS_FILES = tuple(sorted((DASH / "js").glob("*.js")))
 
 MAX_BYTES = 120 * 1024
 API_ALLOWED = ("/api/v1/alerts", "/api/v1/stats", "/api/v1/devices", "/api/v1/camera/",
@@ -24,8 +26,27 @@ def _read() -> str:
     return PAGE.read_text(encoding="utf-8")
 
 
+def _read_split() -> str:
+    """内联样式已拆到 dashboard/css/style.css：样式类断言在这里取文本。"""
+    parts = [_read()]
+    for path in CSS_FILES:
+        if path.exists():
+            parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
 def _count(pattern: str, text: str) -> int:
     return len(re.findall(pattern, text))
+
+
+def _external_refs(text: str) -> int:
+    """外链 = 绝对 URL / <img> / 指向站外的 <link>；本地 css/*.css 不算外链。"""
+    hits = _count(r"https?://", text) + _count(r"<img", text)
+    for match in re.finditer(r'<link[^>]+href="([^"]*)"', text):
+        href = match.group(1)
+        if not href.startswith(("css/", "./css/", "/")):
+            hits += 1
+    return hits
 
 
 def _color(text: str, name: str) -> str:
@@ -54,12 +75,13 @@ def contrast(a: str, b: str) -> float:
     return round((high + 0.05) / (low + 0.05), 2)
 
 
-def baseline(text: str) -> None:
+def baseline(text: str, ui: str) -> None:
     counts = {
         "行数": len(text.splitlines()),
         "字节": len(text.encode("utf-8")),
-        "外链": _count(r"https?://|<link|<img", text),
-        "@media": _count(r"@media", text),
+        "样式字节": len(ui.encode("utf-8")) - len(text.encode("utf-8")),
+        "外链": _external_refs(ui),
+        "@media": _count(r"@media", ui),
         "aria/role": _count(r"aria-|role=", text),
         "/api/v1": _count(r"/api/v1", text),
         "fetch": _count(r"fetch\(", text),
@@ -80,9 +102,10 @@ def main() -> int:
         print(f"[FAIL] 找不到 {PAGE}")
         return 1
     text = _read()
+    ui = _read_split()
 
     if args.baseline or not args.strict:
-        baseline(text)
+        baseline(text, ui)
         if not args.strict:
             return 0
 
@@ -93,20 +116,21 @@ def main() -> int:
         print(f"  {'✓' if ok else '✗'} {name}" + (f"  ({detail})" if detail else ""))
 
     print("严格断言")
-    check("零外链（无 http(s)/link/img）", _count(r"https?://|<link|<img", text) == 0)
+    check("零外链（无 http(s)/img/站外 link）", _external_refs(ui) == 0,
+          f"{_external_refs(ui)}")
     check("体积 ≤ 48 KB", len(text.encode("utf-8")) <= MAX_BYTES, f"{len(text.encode('utf-8'))} B")
     check("dashboard 仅静态页、无 api/docs 子目录",
           len([p for p in DASH.iterdir() if p.is_file()]) <= 3
           and not (DASH / "api").exists() and not (DASH / "docs").exists())
-    found = set(re.findall(r'"(/api/v1/[a-z/]+)', text))
+    found = set(re.findall(r'"(/api/v1/[a-z/]+)', ui))
     check("接口路径在白名单内",
           all(any(path.startswith(prefix) for prefix in API_ALLOWED) for path in found),
           str(sorted(found)))
-    check("两档断点 @media ≥ 2", _count(r"@media", text) >= 2, f"{_count(r'@media', text)}")
-    check("reduced-motion", _count(r"prefers-reduced-motion", text) >= 1)
+    check("两档断点 @media ≥ 2", _count(r"@media", ui) >= 2, f"{_count(r'@media', ui)}")
+    check("reduced-motion", _count(r"prefers-reduced-motion", ui) >= 1)
     check("aria/role ≥ 6", _count(r"aria-|role=", text) >= 6, f"{_count(r'aria-|role=', text)}")
     check("aria-live", _count(r"aria-live", text) >= 1)
-    check("focus-visible", _count(r"focus-visible", text) >= 1)
+    check("focus-visible", _count(r"focus-visible", ui) >= 1)
     check("AbortController", _count(r"AbortController", text) >= 1)
     check("visibilitychange", _count(r"visibilitychange", text) >= 1)
     check("innerHTML ≤ 1", _count(r"innerHTML", text) <= 1, f"{_count(r'innerHTML', text)}")
@@ -138,8 +162,8 @@ def main() -> int:
           "用户上传 · 非取证" in text and "演示数据 · 非取证" in text)
 
     try:
-        bg, panel = _color(text, "bg"), _color(text, "panel")
-        text_c, muted = _color(text, "text"), _color(text, "muted")
+        bg, panel = _color(ui, "bg"), _color(ui, "panel")
+        text_c, muted = _color(ui, "text"), _color(ui, "muted")
         checks = {
             "正文/面板": contrast(text_c, panel),
             "正文/背景": contrast(text_c, bg),
