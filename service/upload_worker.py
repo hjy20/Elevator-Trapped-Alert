@@ -749,6 +749,31 @@ class UploadTaskManager:
                 part_path.unlink()
             except OSError:
                 pass
+        # 人脸表情：抽样单独跑一遍，只做展示、不参与判决；失败不影响上传
+        try:
+            from . import face as face_svc
+
+            if face_svc.available():
+                fps_value = float(record.fps or 25.0)
+                faces = face_svc.analyze_video(
+                    source,
+                    start_ts_ms=record.start_ts_ms,
+                    fps=fps_value,
+                    step_frames=max(1, int(round(fps_value / 5.0))),
+                    deadline=deadline,
+                )
+                if faces.get("rows"):
+                    _atomic_write_text(
+                        directory / face_svc.FACES_NAME,
+                        json.dumps(faces, ensure_ascii=False),
+                    )
+                    log.info(
+                        "upload_faces upload=%s faces=%s",
+                        record.upload_id,
+                        (faces.get("summary") or {}).get("faces"),
+                    )
+        except Exception:  # noqa: BLE001 - 表情分析失败不阻断上传
+            log.warning("upload_face_failed upload=%s", record.upload_id, exc_info=True)
         updated = dataclasses.replace(
             record,
             feature_mode=str(result.mode),

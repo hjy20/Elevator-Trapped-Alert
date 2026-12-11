@@ -79,6 +79,37 @@
   var AI_STALE_MS = 6000;
   var AI_IDS = ["aiPersons", "aiFall", "aiDoor", "aiCrowd"];
 
+  // ---- 人脸表情（上传件处理时抽样产出，按画面源取一次） ----
+  var faceFor = "", faceBusy = false;
+
+  function paintFace(payload) {
+    var el = $("aiFace");
+    if (!el) return;
+    var s = payload && payload.available ? payload.summary : null;
+    if (!s || !s.faces) {
+      el.textContent = "面部表情：该画面没有人脸分析结果（仅上传件抽样分析）";
+      return;
+    }
+    var counts = s.emotions || {};
+    var keys = Object.keys(counts).slice(0, 3);
+    var bits = keys.map(function (k) {
+      return k + " " + Math.round(counts[k] * 100 / s.faces) + "%";
+    });
+    el.textContent = "面部表情：" + bits.join(" · ") +
+      "（" + s.frames_with_face + " 帧检出人脸，仅供参考）";
+  }
+
+  function loadFace(sourceId) {
+    if (!sourceId || faceBusy || faceFor === sourceId) return;
+    faceBusy = true;
+    faceFor = sourceId;
+    fetch("/api/v1/camera/faces?source_id=" + encodeURIComponent(sourceId))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { paintFace(d); })
+      .catch(function () { paintFace(null); })
+      .then(function () { faceBusy = false; });
+  }
+
   function aiEmpty(label) {
     var src = $("aiSrc");
     if (src) src.textContent = label || "等待画面数据";
@@ -90,6 +121,9 @@
       verify.innerHTML = "关键点质量：<b class=\"weak\">当前没有画面识别数据</b>" +
         " · 播放回放或切到「实时画面」后自动更新";
     }
+    var face = $("aiFace");
+    if (face) face.textContent = "面部表情：—";
+    faceFor = "";
     var line = $("aiSrcLine");
     if (line) line.textContent = aiSrcLineText(null);
   }
@@ -113,6 +147,7 @@
     }
     var line = $("aiSrcLine");
     if (line) line.textContent = aiSrcLineText(v);
+    if (v.mode !== "live") loadFace(v.source_id);
 
     // 人数条按「4 人」归一：2 人不该画成满格。
     setAiScore("aiPersons", "aiBarPersons", persons == null ? "—" : String(persons),

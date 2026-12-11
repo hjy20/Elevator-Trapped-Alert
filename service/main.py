@@ -311,6 +311,14 @@ def camera_kpts(
         raise _camera_http_error(exc)
 
 
+@app.get("/api/v1/camera/faces", summary="人脸表情分布（上传件抽样产出）")
+def camera_faces(source_id: str = Query("", description="画面源 ID")) -> Dict[str, Any]:
+    try:
+        return camera_svc.faces_payload(source_id)
+    except camera_svc.CameraError as exc:
+        raise _camera_http_error(exc)
+
+
 @app.get("/api/v1/camera/frame", summary="单帧 JPEG（降级通道）")
 def camera_frame(
     source_id: str = Query("", description="画面源 ID"),

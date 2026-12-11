@@ -142,6 +142,7 @@ Elevator-Trapped-Alert/
 ├── dashboard/           C：六页运营控制台（原生 HTML/CSS/JS，不装 Node）
 ├── demo_upload/         ★ 可直接上传的三段素材（困人 / 晕倒 / 对照，见其 README）
 ├── models/              yolo26s-pose.onnx（主）+ yolo11n-pose.onnx（回退），上传 / 实时姿态推理权重
+├── models/              face_detection_yunet_2023mar.onnx + emotion_vit_int8.onnx（人脸表情，上传件抽样）
 ├── scripts/             C：自检 / 造数据 / 回放 / 冒烟 / 部署 / 上传 / 前端验收
 ├── docs/                spec/（设计文档）+ DEPLOY / TECH_DOC / DATA_DICT / PPT / 视频脚本
 ├── requirements.lock.txt  ★ 全队唯一安装依据（LOCK-1.0，Python 3.10/3.11）

@@ -1243,6 +1243,28 @@ def kpts_payload(
     }
 
 
+def faces_payload(source_id: str) -> Dict[str, Any]:
+    """`GET /api/v1/camera/faces`：该画面源的人脸表情分布（上传件处理时抽样产出）。"""
+    from . import face as face_svc
+
+    source = require_source(source_id)
+    directory = source.kpts_path.parent if source.kpts_path else None
+    payload = face_svc.load_faces(directory) if directory is not None else None
+    if not payload:
+        return {
+            "source_id": source.source_id,
+            "available": False,
+            "summary": None,
+            "items": [],
+        }
+    return {
+        "source_id": source.source_id,
+        "available": True,
+        "summary": payload.get("summary") or {},
+        "items": payload.get("rows") or [],
+    }
+
+
 # ---------------------------------------------------------------- 静态帧降级（cv2 懒加载）
 
 
