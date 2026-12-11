@@ -58,11 +58,20 @@ WIDE_MIN_HITS = 4
 
 
 def _nms_pairs(pairs: List[Tuple[Any, Any]], iou_thr: float = 0.5) -> List[Tuple[Any, Any]]:
-    """按面积从大到小做一次 NMS，`pairs` 是 (box_xywh, keypoints) 列表。"""
+    """按面积从大到小做一次 NMS，`pairs` 是 (box_xywh, keypoints) 列表。
+
+    TTA 的三路（原图 / 1.6 倍中心放大 / 翻转）会把同一个人检出多次，而且不同缩放
+    出来的框大小差得多（躺姿尤其明显），IoU 常常落在 0.5 以下 —— 只按 IoU 去重会
+    留下"同一个人两条框"，看板就显示成 2 人。所以再加一条"小框基本落在大框里、且
+    中心几乎重合"的判据（IoM > 0.7 且中心距 < 0.25×小框对角线），这类必然是同一
+    个人的重复检测；两个真正并排的人中心不会这么近。
+    """
     ordered = sorted(pairs, key=lambda item: float(item[0][2]) * float(item[0][3]), reverse=True)
     kept: List[Tuple[Any, Any]] = []
     for box, kp in ordered:
         x, y, w, h = (float(v) for v in box[:4])
+        cx, cy = x + w / 2.0, y + h / 2.0
+        diag = (w * w + h * h) ** 0.5
         drop = False
         for kb, _ in kept:
             kx, ky, kw, kh = (float(v) for v in kb[:4])
@@ -71,6 +80,16 @@ def _nms_pairs(pairs: List[Tuple[Any, Any]], iou_thr: float = 0.5) -> List[Tuple
             inter = ix * iy
             union = w * h + kw * kh - inter
             if union > 0 and inter / union > iou_thr:
+                drop = True
+                break
+            small = min(w * h, kw * kh)
+            kdiag = (kw * kw + kh * kh) ** 0.5
+            center_dist = ((cx - (kx + kw / 2.0)) ** 2 + (cy - (ky + kh / 2.0)) ** 2) ** 0.5
+            if (
+                small > 0
+                and inter / small > 0.7
+                and center_dist < 0.25 * min(diag, kdiag)
+            ):
                 drop = True
                 break
         if not drop:
@@ -628,6 +647,19 @@ class Cv2PoseBackend:
                         if near_edge and bw_ * bh_ < 0.03 * float(width * height):
                             continue
                         valid_pairs.append((box, kp))
+                    # 弱检测：可见关键点少、面积又小 —— 这类基本都是 TTA 裁出来的碎片或
+                    # 背景误检（实测：躺姿那段 1.6× 放大路会切出"半个人"；画面顶部的
+                    # 显示屏会被检成一个 6 点的小人）。只在还留得下强检测时才丢，避免把
+                    # 远处的小人整帧清空。
+                    if len(valid_pairs) > 1:
+                        strong = [
+                            (box, kp)
+                            for box, kp in valid_pairs
+                            if sum(1 for p in kp if float(p[2]) > vcfg.fall.kpt_conf) >= 10
+                            or float(box[2]) * float(box[3]) >= 0.015 * float(width * height)
+                        ]
+                        if strong:
+                            valid_pairs = strong
                     count_window.append(min(PERSON_COUNT_MAX, len(valid_pairs)))
                     ordered_counts = sorted(count_window)
                     merged = FallFeatures()
