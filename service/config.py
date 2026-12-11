@@ -60,3 +60,37 @@ STATE_TTL_SEC = 60               # 最新状态缓存 60s
 
 DASHBOARD_DIR = BASE_DIR / "dashboard"
 DB_SQLITE_PATH = BASE_DIR / "elevator.db"
+
+# 现场画面（摄像头视图）开关与源模式（camera.md 2.2 C-CAM-09）
+CAMERA_ENABLE = _s("CAMERA_ENABLE", "1")                      # "0"/"false" 视为关闭
+CAMERA_SOURCE_MODE = (_s("CAMERA_SOURCE_MODE", "demo").lower() or "demo")  # demo|file|usb|rtsp
+
+# 实时摄像头接入（realtime_camera.md · L0 档，默认关闭，需显式开启）
+REALTIME_ENABLE = _s("REALTIME_ENABLE", "0")                   # "1" 才开启真实采集
+RT_DEVICE_INDEX = _i("RT_DEVICE_INDEX", 0)                     # USB 摄像头索引
+RT_TARGET_FPS = _i("RT_TARGET_FPS", 8)                        # 有效推理帧率预算
+RT_STEP = _i("RT_STEP", 2)                                    # 抽帧步长（仅影响特征计算频率）
+RT_DWELL_SEC = float(_s("RT_DWELL_SEC", "8.0") or "8.0")       # 演示阈值 8 s
+RT_DEVICE_ID = _s("RT_DEVICE_ID", "ELEV-RT-001")              # 实时源设备编号
+RT_LOCATION = _s("RT_LOCATION", "3F")                         # 实时源楼层
+RT_VIDEO_SOURCE = _s("RT_VIDEO_SOURCE", "")                   # 用视频文件冒充设备（无摄像头调试）
+RT_POSE_MODEL = _s("RT_POSE_MODEL", "")                       # 姿态模型 onnx 路径（默认 models/yolo11n-pose.onnx）
+RT_DOOR_ROI = _s("RT_DOOR_ROI", "")                           # 门区归一化 x1,y1,x2,y2,门缝中线x（默认 0,0.66,1,1,0.5）
+RT_TRAP_DOOR = float(_s("RT_TRAP_DOOR", "0.60") or "0.60")    # 困人条件：靠近门 ≥ 该值（门区识别后生效）
+RT_TRAP_PERSONS = _i("RT_TRAP_PERSONS", 1)                    # 困人条件：人数 ≥ 该值
+
+# 用户上传真实视频（upload_video_design.md 5.3）
+UPLOAD_MAX_BYTES = _i("UPLOAD_MAX_BYTES", 209715200)           # 200 MiB / 件
+UPLOAD_QUOTA_BYTES = _i("UPLOAD_QUOTA_BYTES", 2147483648)      # 2 GiB / 总量
+UPLOAD_QUOTA_ITEMS = _i("UPLOAD_QUOTA_ITEMS", 20)              # 20 件
+UPLOAD_TTL_MS = _i("UPLOAD_TTL_MS", 86400000)                  # 24 h
+UPLOAD_MIN_DURATION_MS = _i("UPLOAD_MIN_DURATION_MS", 4000)    # 4 s
+UPLOAD_MAX_DURATION_MS = _i("UPLOAD_MAX_DURATION_MS", 600000)  # 600 s
+UPLOAD_TASK_TIMEOUT_SEC = _i("UPLOAD_TASK_TIMEOUT_SEC", 600)
+UPLOAD_QUEUE_SIZE = _i("UPLOAD_QUEUE_SIZE", 3)
+UPLOAD_CHUNK_SIZE = _i("UPLOAD_CHUNK_SIZE", 262144)            # 256 KB
+UPLOAD_FRAME_STEP = _i("UPLOAD_FRAME_STEP", 2)
+UPLOAD_DWELL_SECONDS = float(_s("UPLOAD_DWELL_SECONDS", "8.0") or "8.0")
+UPLOAD_REPORT = _i("UPLOAD_REPORT", 1)                        # 0=只判不发
+UPLOAD_TRAP_DOOR = float(_s("UPLOAD_TRAP_DOOR", "0.60") or "0.60")  # 上传视频困人的「靠近门」阈值
+UPLOAD_TRAP_PERSONS = _i("UPLOAD_TRAP_PERSONS", 1)            # 上传视频困人的「人数」阈值

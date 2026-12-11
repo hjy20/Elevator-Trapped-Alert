@@ -147,6 +147,8 @@ def derive_verdict(
     dwell_sec: float = 0.0,
     person_count: int = 0,
     crowded: float = 0.0,
+    vision_only_faint: bool = False,
+    trap_requires_door: bool = False,
 ) -> Verdict:
     th = cfg.thresholds
     fall_persist_ms_needed = (
@@ -155,15 +157,20 @@ def derive_verdict(
         else int(round(th.fall_persist_sec * 1000))
     )
 
-    if (
-        trapped
-        and keypoints_ok
-        and imu_present
+    fall_hit = (
+        keypoints_ok
+        and (imu_present or vision_only_faint)
         and fall_persist_ms >= fall_persist_ms_needed
         and fall_prob > th.fall_thresh
+    )
+
+    if fall_hit and (
+        trapped or (vision_only_faint and int(person_count) >= 1)
     ):
+        # 离线视频（vision_only_faint）不要求「困人」：人已经倒地，本身就是紧急事件
         urgency, event_type = 3, "faint"
-    elif trapped and door_approach > th.door_thresh:
+    elif trapped and door_approach > th.door_thresh and not trap_requires_door:
+        # 「靠近门」已经被用作困人门槛时，不再把它解释成「扒门」，否则所有困人都会变成 pry
         urgency, event_type = 2, "pry"
     elif trapped:
         urgency, event_type = 2, "trapped"

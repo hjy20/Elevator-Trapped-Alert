@@ -11,6 +11,7 @@
   POST /api/v1/edge/report
   GET  /api/v1/alerts?status=active
   POST /api/v1/alerts/{id}/ack
+  DELETE /api/v1/alerts?status=all      # 一键删除告警（看板使用）
 看板辅助接口：
   GET  /api/v1/stats
   GET  /api/v1/devices
@@ -22,10 +23,18 @@ from typing import Any, Dict
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from typing import Optional
 
 from . import config
 from .db_local import now_ms
 from .models import DecisionIn
+from . import camera as camera_svc
+from . import upload as upload_svc
+from . import upload_worker as upload_worker_svc
+from . import realtime as realtime_svc
+from starlette.concurrency import run_in_threadpool
 
 logging.basicConfig(
     level=logging.INFO,
@@ -89,8 +98,14 @@ async def lifespan(_: FastAPI):
     log.info("启动中… DB_MODE=%s CACHE_MODE=%s", config.DB_MODE, config.CACHE_MODE)
     _load_db()
     _load_cache()
+    camera_svc.bootstrap()  # 画面源预载（幂等，每次启动只记一次「画面源载入」）
+    upload_worker_svc.start(STATE["db"], STATE["cache"])  # 上传任务队列（含重启恢复）
+    if realtime_svc.enabled():
+        realtime_svc.start(_emit_realtime)  # 实时摄像头采集（默认关闭，需 REALTIME_ENABLE=1）
     log.info("就绪：http://127.0.0.1:%s/docs", config.PORT)
     yield
+    realtime_svc.stop()  # 停止实时采集线程（daemon 兜底）
+    upload_worker_svc.stop()  # 停止上传 worker（daemon 兜底）
     log.info("已停止")
 
 
@@ -153,6 +168,23 @@ def report(d: DecisionIn) -> Dict[str, Any]:
         )
         return {"ok": True, "alert": True, "dedup": True, "id": None}
 
+    # 同一事件仍有「活动告警」：不重复入库。
+    # 30s 窗口只挡抖动；这里挡的是「人一直被困、告警没人处置」的整段时间——
+    # 状态机逐帧输出、门区/人数在阈值附近来回，都不该把同一件事写成十几条。
+    if db.has_active_alert(
+        payload["device_id"],
+        payload["event_type"],
+        payload["urgency"],
+        payload["location"],
+    ):
+        log.info(
+            "同一事件活动告警已存在，跳过重复 device=%s event=%s urgency=%s",
+            payload["device_id"],
+            payload["event_type"],
+            payload["urgency"],
+        )
+        return {"ok": True, "alert": True, "dedup": True, "id": None}
+
     alert_id = db.insert_alert(payload)
     log.info(
         "入库 #%s device=%s urgency=%s location=%s people=%s event=%s",
@@ -164,6 +196,26 @@ def report(d: DecisionIn) -> Dict[str, Any]:
         payload["event_type"],
     )
     return {"ok": True, "alert": True, "dedup": False, "id": alert_id}
+
+
+def _emit_realtime(decision) -> None:
+    """实时采集线程 → 复用既有上报逻辑（边沿告警 + 心跳），失败只告警不拖垮采集。"""
+    try:
+        report(
+            DecisionIn(
+                ts=int(decision.ts),
+                device_id=decision.device_id,
+                trapped=bool(decision.trapped),
+                urgency=int(decision.urgency),
+                location=decision.location,
+                people_count=int(decision.people_count),
+                event_type=decision.event_type,
+                confidence=float(decision.confidence),
+                reason=list(decision.reason),
+            )
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning("realtime_report_failed err=%s", type(exc).__name__)
 
 
 @app.get("/api/v1/alerts", summary="查询告警列表")
@@ -182,6 +234,19 @@ def ack(alert_id: int) -> Dict[str, Any]:
     return {"ok": True, "id": alert_id}
 
 
+@app.delete("/api/v1/alerts", summary="一键删除告警（默认含已处置）")
+def delete_alerts(status: str = Query("all", description="all | active | acked")) -> Dict[str, Any]:
+    """看板「一键删除」：默认清空全部告警（活动 + 已处置），也可只删某一状态。
+
+    幂等：没有可删的告警时返回 deleted=0，不报错。
+    """
+    if status not in ("all", "active", "acked"):
+        raise HTTPException(status_code=400, detail="status 仅支持 all | active | acked")
+    deleted = _db().delete_alerts(status)
+    log.info("一键删除告警 status=%s 共 %s 条", status, deleted)
+    return {"ok": True, "deleted": deleted, "status": status}
+
+
 @app.get("/api/v1/stats", summary="看板统计")
 def stats() -> Dict[str, Any]:
     data = _db().stats()
@@ -193,6 +258,255 @@ def stats() -> Dict[str, Any]:
 @app.get("/api/v1/devices", summary="设备在线状态")
 def devices() -> Dict[str, Any]:
     return {"items": _db().list_devices()}
+
+
+# ---------------------------------------------------------------- 现场画面（C · camera）
+# 纯追加块：既有 6 接口零变化（camera.md C-CAM-04 / AMEND-CAM-05）。
+# 必须位于 app.mount("/") 之前，否则 /camera/* 会被静态页兜住（camera.md 4.1 判据 2）。
+
+
+def _camera_http_error(exc: "camera_svc.CameraError") -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=exc.detail())
+
+
+@app.get("/api/v1/camera/sources", summary="画面源清单")
+def camera_sources() -> Dict[str, Any]:
+    try:
+        return camera_svc.sources_payload()
+    except camera_svc.CameraError as exc:
+        raise _camera_http_error(exc)
+
+
+@app.get("/api/v1/camera/video", summary="视频分发（支持 Range）")
+def camera_video(request: Request, source_id: str = Query("", description="画面源 ID")):
+    range_header = request.headers.get("range")
+    try:
+        status, headers, path, start, length = camera_svc.video_payload(source_id, range_header)
+    except camera_svc.CameraError as exc:
+        raise _camera_http_error(exc)
+    if status == 416:
+        detail = camera_svc.error_detail(
+            "CAM_RANGE_INVALID", "画面片段不可用", source_id=source_id
+        )
+        return JSONResponse(status_code=416, content={"detail": detail}, headers=headers)
+    return StreamingResponse(
+        camera_svc.iter_video_chunks(path, start, length),
+        status_code=status,
+        headers=headers,
+    )
+
+
+@app.get("/api/v1/camera/kpts", summary="关键点窗口 + 视觉分数")
+def camera_kpts(
+    source_id: str = Query("", description="画面源 ID"),
+    from_frame: Optional[str] = Query(None, description="窗口起始帧"),
+    count: Optional[str] = Query(None, description="返回帧数 1~120"),
+    ts: Optional[str] = Query(None, description="告警墙钟毫秒"),
+) -> Dict[str, Any]:
+    try:
+        return camera_svc.kpts_payload(
+            source_id, from_frame=from_frame, count=count, ts=ts
+        )
+    except camera_svc.CameraError as exc:
+        raise _camera_http_error(exc)
+
+
+@app.get("/api/v1/camera/frame", summary="单帧 JPEG（降级通道）")
+def camera_frame(
+    source_id: str = Query("", description="画面源 ID"),
+    frame: Optional[str] = Query(None, description="帧号"),
+    ts: Optional[str] = Query(None, description="素材时间毫秒"),
+) -> Response:
+    if realtime_svc.is_live_source(source_id):
+        try:
+            data, index, ts_ms = realtime_svc.frame_payload(source_id)
+        except ValueError:
+            raise HTTPException(
+                status_code=404,
+                detail=camera_svc.error_detail("CAM_NOT_READY", "实时画面尚未就绪", source_id=source_id),
+            )
+        return Response(
+            content=data,
+            status_code=200,
+            headers={
+                "Content-Type": "image/jpeg",
+                "Cache-Control": "no-store",
+                "X-Camera-Frame": str(index),
+                "X-Camera-Ts": str(ts_ms),
+            },
+        )
+    try:
+        data, index, ts_ms = camera_svc.frame_payload(source_id, frame=frame, ts=ts)
+    except camera_svc.CameraError as exc:
+        raise _camera_http_error(exc)
+    return Response(
+        content=data,
+        status_code=200,
+        headers={
+            "Content-Type": "image/jpeg",
+            "Cache-Control": "no-store",
+            "X-Camera-Frame": str(index),
+            "X-Camera-Ts": str(ts_ms),
+        },
+    )
+
+
+@app.get("/api/v1/camera/health", summary="画面子系统自检")
+def camera_health() -> Dict[str, Any]:
+    return camera_svc.health_payload()
+
+
+@app.post("/api/v1/camera/session", summary="起播会话登记（start/stop/heartbeat）")
+async def camera_session_post(request: Request) -> Dict[str, Any]:
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - 非 JSON 体统一按 CAM_BAD_REQUEST 处理
+        body = None
+    try:
+        return camera_svc.session_action(body if isinstance(body, dict) else {})
+    except camera_svc.CameraError as exc:
+        raise _camera_http_error(exc)
+
+
+@app.get("/api/v1/camera/session", summary="画面对齐状态")
+def camera_session_get(source_id: str = Query("", description="画面源 ID")) -> Dict[str, Any]:
+    try:
+        return camera_svc.session_payload(source_id)
+    except camera_svc.CameraError as exc:
+        raise _camera_http_error(exc)
+
+
+# ---------------------------------------------------------------- 用户上传（C · upload）
+# 纯追加块：既有 6 接口与 camera 7 路由零变化；必须位于 app.mount("/") 之前。
+
+# 两段式上传里「视频已落盘、等骨架」的暂存（内存即可：丢了就从 upload.json 重建）
+_PENDING_KPTS: Dict[str, Any] = {}
+
+
+@app.post("/api/v1/upload/video", summary="上传真实视频（raw body + 头）")
+async def upload_video(request: Request) -> JSONResponse:
+    headers = {key.lower(): value for key, value in request.headers.items()}
+    sink = None
+    try:
+        intent = upload_svc.parse_upload_headers(headers, now_ms())
+        sink = upload_svc.UploadSink(intent)
+        async for chunk in request.stream():
+            await run_in_threadpool(sink.feed, chunk)
+        result = sink.finish()
+        if headers.get("x-upload-kpts-follows", "").strip() == "1":
+            # 两段式：视频先落盘、先不排队，等 /upload/kpts/{id} 把骨架补上来再开跑。
+            # 这是「合成素材没有真人可检测」时的演进路线：边缘端自己算骨架再上传。
+            _PENDING_KPTS[result.record.upload_id] = result.record
+            body = dict(result.body or {})
+            body["state"] = "awaiting_kpts"
+            body["next"] = "/api/v1/upload/kpts/%s" % result.record.upload_id
+            return JSONResponse(status_code=200, content=body)
+        accepted = upload_worker_svc.enqueue(result.record, created=result.created)
+    except upload_svc.UploadError as exc:
+        if sink is not None:
+            sink.abort()
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail()})
+    return JSONResponse(status_code=accepted.status_code, content=accepted.body)
+
+
+@app.post("/api/v1/upload/kpts/{upload_id}", summary="补传关键点侧车并开始处理")
+async def upload_kpts(upload_id: str, request: Request) -> JSONResponse:
+    """两段式上传的第二段：raw body 为 JSONL，每行一帧 17 点。
+
+    校验通过后写 `source_kpts.jsonl` 并排队；worker 会优先用侧车，
+    不再跑 YOLO 实推理（与 `vision.infer --backend synthetic` 同一套语义）。
+    """
+    payload = await request.body()
+    record = _PENDING_KPTS.pop(upload_id, None)
+    try:
+        if record is None:
+            record = upload_svc.record_from_upload_id(upload_id)
+        rows = upload_svc.write_kpts_sidecar(upload_id, payload, record.frames)
+        accepted = upload_worker_svc.enqueue(record, created=True)
+    except upload_svc.UploadError as exc:
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail()})
+    body = dict(accepted.body or {})
+    body["kpts_rows"] = int(rows)
+    return JSONResponse(status_code=accepted.status_code, content=body)
+
+
+@app.get("/api/v1/upload/tasks/{task_id}", summary="上传处理任务进度")
+def upload_task(task_id: str) -> Dict[str, Any]:
+    try:
+        return upload_worker_svc.task_payload(task_id)
+    except upload_svc.UploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail())
+
+
+@app.get("/api/v1/upload/items", summary="上传件清单与配额")
+def upload_items() -> Dict[str, Any]:
+    return upload_svc.items_payload()
+
+
+@app.get("/api/v1/upload/items/{upload_id}", summary="上传件详情")
+def upload_item(upload_id: str) -> Dict[str, Any]:
+    try:
+        return upload_svc.item_payload(upload_id)
+    except upload_svc.UploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail())
+
+
+@app.delete("/api/v1/upload/items/{upload_id}", summary="删除上传件视频")
+def upload_delete(upload_id: str, purge: str = Query("0")) -> Dict[str, Any]:
+    try:
+        return upload_svc.delete_item(upload_id, purge in ("1", "true", "yes"))
+    except upload_svc.UploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail())
+
+
+# ---------------------------------------------------------------- 实时摄像头（L0 · realtime_camera.md）
+# 纯追加块：既�� 6 接口与 camera/upload 路由零变化；必须位于 app.mount("/") 之前。
+
+
+@app.get("/api/v1/camera/live", summary="实时摄像头状态与特征档位")
+def camera_live() -> Dict[str, Any]:
+    return realtime_svc.live_payload()
+
+
+@app.get("/api/v1/camera/stream", summary="实时画面 MJPEG 流")
+def camera_stream(source_id: str = Query("", description="实时源 ID（rt_main）")) -> StreamingResponse:
+    if not (realtime_svc.enabled() and realtime_svc.is_live_source(source_id)):
+        raise HTTPException(
+            status_code=404,
+            detail=camera_svc.error_detail("CAM_SOURCE_NOT_FOUND", "未找到该实时画面源", source_id=source_id),
+        )
+    return StreamingResponse(
+        realtime_svc.stream_generator(source_id),
+        media_type="multipart/x-mixed-replace; boundary=%s" % realtime_svc.STREAM_BOUNDARY,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/v1/camera/door", summary="标定门区（归一化两点）")
+def camera_door(payload: Dict[str, float]) -> Dict[str, Any]:
+    """看板点选门区两个角点（0~1 归一化坐标），热更新到运行中的实时采集线程并落盘。"""
+    try:
+        x1 = float(payload["x1"])
+        y1 = float(payload["y1"])
+        x2 = float(payload["x2"])
+        y2 = float(payload["y2"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail=camera_svc.error_detail("CAM_BAD_REQUEST", "门区坐标不合法", reason="points"),
+        )
+    if not all(0.0 <= value <= 1.0 for value in (x1, y1, x2, y2)):
+        raise HTTPException(
+            status_code=400,
+            detail=camera_svc.error_detail("CAM_BAD_REQUEST", "门区坐标需在 0~1 之间", reason="range"),
+        )
+    result = realtime_svc.set_door_from_points(x1, y1, x2, y2)
+    if result is None:
+        raise HTTPException(
+            status_code=400,
+            detail=camera_svc.error_detail("CAM_BAD_REQUEST", "门区范围不合法", reason="shape"),
+        )
+    return result
 
 
 # ---------------------------------------------------------------- 静态页面

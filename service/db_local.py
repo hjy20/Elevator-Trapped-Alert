@@ -1,8 +1,9 @@
 """
 SQLite 实现（本地开发 / 答辩断网兜底）。
 
-★ 与 db_rds.py 必须保持完全相同的 5 个函数签名，main.py 才能靠 DB_MODE 一行切换：
-    init_db() / insert_alert() / list_alerts() / ack_alert() / upsert_device()
+★ 与 db_rds.py 必须保持完全相同的 7 个函数签名，main.py 才能靠 DB_MODE 一行切换：
+    init_db() / insert_alert() / list_alerts() / ack_alert() / delete_alerts()
+    / has_active_alert() / upsert_device()
    以及看板要用的 stats() / list_devices()
 """
 import json
@@ -112,6 +113,38 @@ def ack_alert(alert_id: int) -> bool:
             (now_ms(), alert_id),
         )
         return cur.rowcount > 0
+
+
+def delete_alerts(status: str = "all") -> int:
+    """一键删除告警：status=all 清空全部（活动 + 已处置），active/acked 只删对应状态。
+
+    返回实际删除行数；表为空时返回 0（幂等，不报错）。
+    """
+    with _conn() as conn:
+        if status == "all":
+            cur = conn.execute("DELETE FROM alerts")
+        else:
+            cur = conn.execute("DELETE FROM alerts WHERE status = ?", (status,))
+        return int(cur.rowcount or 0)
+
+
+def has_active_alert(
+    device_id: str, event_type: str, urgency: int, location: str
+) -> bool:
+    """同一设备、同一事件、同一紧急度、同一楼层是否已有「活动」告警。
+
+    用于上报去重：只要这条告警还没被处置，同一事件就不再重复入库——
+    状态机逐帧输出、门区/人数在阈值附近抖动，都不会把同一困人事件写成多条。
+    """
+    with _conn() as conn:
+        row = conn.execute(
+            """SELECT 1 FROM alerts
+               WHERE status='active' AND device_id=? AND event_type=?
+                 AND urgency=? AND location=?
+               LIMIT 1""",
+            (str(device_id), str(event_type), int(urgency), str(location or "?")),
+        ).fetchone()
+    return row is not None
 
 
 def upsert_device(device_id: str, ts: int, model_version: Optional[str] = None) -> None:
