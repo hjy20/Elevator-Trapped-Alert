@@ -9,8 +9,11 @@
 华为云 ECS（FastAPI + 六页运营控制台）+ RDS for MySQL（告警落库）+ Redis（去重 / 最新状态）+ 码道 CodeArts（开发与部署）。
 
 > **当前版本（`mason` 分支）**：六页运营控制台 + 视觉 / 服务 / 上传改进。
-> 合并点 `311773a` 把 main 上 25 个提交的成果整体并入 mason；
-> 旧版 `aad21de`（「[C] 看板重做」）完整保留在历史链上，随时可检出回退。
+> v2 合并点 `311773a` 把 main 上 25 个提交的成果整体并入 mason；
+> v3 在这一版之上并入 A/C 侧本机已验证的修复（ONNX 自动选路、关键点质量门控、人数保持、
+> 关键点来源溯源、TTA 坐标回映射、竖屏上传、前端检查同步），并清理 IDE / 工具残留。
+> 旧版 `aad21de`（「[C] 看板重做」）完整保留在历史链上；版本对照与文件级回退见
+> [`docs/VERSION_HISTORY.md`](docs/VERSION_HISTORY.md)。
 
 ---
 
@@ -72,9 +75,9 @@ dashboard/
 ## 本次新版本带来的改进
 
 - **看板**：由单页告警列表升级为六页运营控制台；告警卡带现场帧缩略图、指标卡补齐第四格、告警列表不再被压扁、上传弹窗与上传后自动识别重做。
-- **视觉**：ONNX 后端按模型固定输入尺寸运行（仓库权重是 640×640），配置名与仓库实际权重不一致时回退到实际文件；实时摄像头 / 门区标定 / 逐人摔倒判断可用；上传真实倒地视频增加召回补救（翻转 + 局部放大 TTA、人数短断档填充、横卧 / 持续倒地姿态证据）。
-- **服务与上传**：同名同设备重传支持 `X-Upload-Force` 强制重跑，不覆盖在播文件；支持中文文件名；支持「视频 + 关键点」两段式上传；处理完成即失效画面源缓存；新增 `scripts/replay_upload_alerts.py`，可从 `decisions.json` 重放历史告警。
-- **数据与交付**：`demo_upload/` 内置三段可上传素材（困人 / 晕倒 / 正常对照）；`results_integration/` 存放联调产物；视觉、模型、服务、脚本均有对应测试与自检。
+- **视觉**：ONNX 后端按模型固定输入尺寸运行（仓库权重是 640×640）；`auto` 后端不再只看配置里那一个路径，配置名（yolov8n）与仓库实际权重（yolo11n）不一致时会按候选列表找到实际文件，显式指定错路径则明确报错而不是悄悄换模型。关键点质量不合格的人不再参与倒地 / 贴门判定（`quality_gated=N`），人数整段漏检时有 0.6 s 保持，避免"人突然消失"被误判为空厢；空场景跳帧复用不再每帧都跑推理。实时摄像头 / 门区标定 / 逐人摔倒判断可用；上传真实倒地视频增加召回补救（翻转 + 局部放大 TTA、人数短断档填充、横卧 / 持续倒地姿态证据）。
+- **服务与上传**：上传件与实时画面新增 `kpts_source`（`yolo_live` / `sidecar` / `upload_cache` / 未标记），看板能如实区分"YOLO 实时检出"和"随件侧车回放"；TTA 放大路的关键点与框坐标回映射到原图（修复同一人被当成多个人 / 关键点偏移）；手机竖拍视频（长边 ≤1920、短边 ≤1080）不再被误拒；手机录屏里的头像 / 按钮 / 水印等贴边小框不再被算成乘客。同名同设备重传支持 `X-Upload-Force` 强制重跑，不覆盖在播文件；支持中文文件名；支持「视频 + 关键点」两段式上传；处理完成即失效画面源缓存；新增 `scripts/replay_upload_alerts.py`，可从 `decisions.json` 重放历史告警。
+- **数据与交付**：`demo_upload/` 内置三段可上传素材（困人 / 晕倒 / 正常对照）；`results_integration/` 存放联调产物；新增 `data/scripts/eval_real_video.py` + `data/labels/real_*.json`，对真实 / 非合成素材做 ONNX 真实推理评测（结果见 `results/real_video_eval.md`，样本仅 2 段，只用于暴露问题）；视觉、模型、服务、脚本均有对应测试与自检。
 
 ---
 
@@ -233,13 +236,13 @@ python scripts/check_frontend.py --strict       # 前端静态断言（见下方
 
 | 命令 | 结果 |
 |---|---|
-| `python -m unittest discover -s tests -t . -p "test_*.py"` | **300/300 通过** |
+| `python -m unittest discover -s tests -t . -p "test_*.py"` | **316/316 通过** |
 | `python data/scripts/validate_demo_data.py` | **L1 契约 5/5 通过** |
 | `python scripts/smoke_test.py`（需先起服务） | **11/11 通过** |
-| `python scripts/check_frontend.py --strict` | **30/34**，4 项为「样式已拆分到 `css/style.css` 后断言口径未同步」（零外链 / @media / focus-visible / --bg 颜色令牌）；页面本身可正常打开，修复该脚本的改动尚未并入本分支 |
+| `python scripts/check_frontend.py --strict` | **37/37 通过** |
 
-> 前端静态检查脚本仍在从"单文件 index.html"迁移到拆分后的 CSS 文件；这不影响运行，
-> 但下次改 `dashboard/` 时建议先把这 4 条断言同步掉。
+> 前端检查已适配样式拆分后的 `dashboard/css/style.css` 与 `dashboard/js/*.js`，
+> 不再把本地 CSS `<link>` 误算成外链。
 
 ---
 
@@ -291,9 +294,20 @@ python scripts/check_frontend.py --strict       # 前端静态断言（见下方
 
 ## 版本与回退
 
-- `mason` 当前为六页运营控制台版本；合并点 `311773a`（merge commit）将 main 上 25 个提交的成果并入。
-- 旧版 `aad21de`（「[C] 看板重做：主告警卡 + 三档紧急度梯度 + 冲突/重伤呈现」）完整保留在历史链上。
-- 需要回到旧版看板：`git checkout aad21de`（只读查看）或从该提交另开分支；**不要**对 `mason` 做 force push / reset。
+- `mason` 当前为 v3：六页运营控制台 + 视觉 / 服务 / 上传修复 + 仓库清理。
+- v2 合并点 `311773a`（merge commit）把 main 上 25 个提交的成果并入 mason；v2 的末尾提交是 `cb5191a`。
+- 旧版 v1 `aad21de`（「[C] 看板重做：主告警卡 + 三档紧急度梯度 + 冲突/重伤呈现」）完整保留在历史链上。
+- 每个版本都打了 tag，可直接在 GitHub 的 **Tags** 页浏览整棵树，或本地：
+
+```bash
+git fetch --tags
+git tag -l 'mason-*'                    # mason-v1-legacy / mason-v2-merged / mason-v3-cleanup
+git show mason-v2-merged:path/to/file   # 找回单个文件（包括本次清理删掉的文件）
+git worktree add ../old-mason mason-v2-merged   # 整份检出旧版查看
+```
+
+- **不要**对 `mason` 做 force push / reset；回退请用 tag 或 `git revert` 追加提交。
+- 本次清理删除的文件清单、原因与逐条找回命令见 [`docs/VERSION_HISTORY.md`](docs/VERSION_HISTORY.md)。
 
 ---
 
