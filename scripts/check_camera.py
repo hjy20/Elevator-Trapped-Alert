@@ -508,8 +508,8 @@ def run_ui():
     )
     check("DPR 上限 2", "Math.min(window.devicePixelRatio || 1, 2)" in seg)
     check(
-        "内容区等比映射（同源 sx/sy）",
-        "CAM_SRC_W / CAM_SRC_H" in seg and "sx: contentW / CAM_SRC_W" in seg,
+        "内容区等比映射（按视频真实尺寸，同源 sx/sy）",
+        "camVideo.videoWidth" in seg and "Math.min(w / size.iw, h / size.ih)" in seg,
     )
     check("叠加上限 25 fps", "CAM_OVERLAY_FPS = 25" in seg)
     check(

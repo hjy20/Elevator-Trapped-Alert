@@ -996,11 +996,21 @@ async function camPost(payload) {
   }
   return body;
 }
+// 关键点与检测框都是「源视频原生像素」坐标：演示片是 1280×720，
+// 用户上传的竖屏片是 576×1280 这种。所以必须按视频真实尺寸 + 播放器
+// object-fit: contain 的居中留白来映射，否则骨架会按 16:9 被拉伸，
+// 整副骨架和动作标签都会落到人物框外面。
+function camSrcSize() {
+  return {
+    iw: camVideo.videoWidth || (camSource && camSource.width) || CAM_SRC_W,
+    ih: camVideo.videoHeight || (camSource && camSource.height) || CAM_SRC_H
+  };
+}
 function camMap(w, h) {
-  const contentW = Math.min(w, h * CAM_SRC_W / CAM_SRC_H);
-  const contentH = contentW * CAM_SRC_H / CAM_SRC_W;
-  return { offX: (w - contentW) / 2, offY: (h - contentH) / 2,
-    sx: contentW / CAM_SRC_W, sy: contentH / CAM_SRC_H };
+  const size = camSrcSize();
+  const scale = Math.min(w / size.iw, h / size.ih);
+  const contentW = size.iw * scale, contentH = size.ih * scale;
+  return { offX: (w - contentW) / 2, offY: (h - contentH) / 2, sx: scale, sy: scale };
 }
 function camFrameAt(t) {
   const max = camSource ? camSource.frames - 1 : 0;
@@ -1102,17 +1112,28 @@ function camRoundRect(ctx, x, y, w, h, r) {
 }
 function camDrawAction(ctx, person, act, index, count, map, w, h) {
   const b = (person && person.bbox) || [0, 0, 0, 0];
-  const fs = Math.max(12, Math.min(19, h * 0.022));
-  ctx.font = "600 " + fs.toFixed(1) + "px system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif";
+  const bx = map.offX + Number(b[0]) * map.sx;
+  const by = map.offY + Number(b[1]) * map.sy;
+  const boxW = Math.max(1, (Number(b[2]) - Number(b[0])) * map.sx);
+  const boxH = Math.max(1, (Number(b[3]) - Number(b[1])) * map.sy);
   const label = (count > 1 ? (index + 1) + " · " : "") + act.text;
+  const FONT_TAIL = "px system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif";
+  const labelW = (size) => {
+    ctx.font = "600 " + size.toFixed(1) + FONT_TAIL;
+    return ctx.measureText(label).width + size * 1.1; // 含左右内边距
+  };
+  // 字号跟着画面高度走，但必须先塞进人物框：竖屏片里人物框只有几十像素宽，
+  // 固定字号会把标签顶到框外面（用户反馈的「动作出框」）。
+  let fs = Math.max(11, Math.min(19, h * 0.022));
+  const room = boxW - 4;
+  if (room > 0 && labelW(fs) > room) {
+    fs = Math.max(10, Math.min(fs, fs * room / labelW(fs)));
+  }
+  ctx.font = "600 " + fs.toFixed(1) + FONT_TAIL;
   const tw = ctx.measureText(label).width;
   const padX = fs * 0.55, padY = fs * 0.3;
   const bw = Math.min(w - 8, tw + padX * 2);
   const bh = fs + padY * 2;
-  const bx = map.offX + Number(b[0]) * map.sx;
-  const by = map.offY + Number(b[1]) * map.sy;
-  const boxW = (Number(b[2]) - Number(b[0])) * map.sx;
-  const boxH = (Number(b[3]) - Number(b[1])) * map.sy;
   // 标签贴在人物身上（上半身/胸口），不再飘到头顶上方的空白处
   let x = bx + boxW / 2 - bw / 2;
   let y = by + boxH * 0.18;
