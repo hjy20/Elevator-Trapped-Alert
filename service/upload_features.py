@@ -270,9 +270,11 @@ def detect_feature_mode(base_dir: Optional[Path] = None) -> Tuple[str, bool]:
         return "pose", True
     if find_spec("onnxruntime") is not None and onnx.is_file() and onnx.stat().st_size > 0:
         return "pose", True
-    # cv2.dnn 可直接读 yolo11n-pose.onnx（与实时链路同一权重），不需要 ultralytics/onnxruntime
-    cv2_onnx = base / "models" / "yolo11n-pose.onnx"
-    if cv2_onnx.is_file() and cv2_onnx.stat().st_size > 0 and find_spec("cv2") is not None:
+    # cv2.dnn 可直接读 yolo26s / yolo11n-pose.onnx（与实时链路同一权重），不需要 ultralytics/onnxruntime
+    if find_spec("cv2") is not None and any(
+        (base / "models" / name).is_file() and (base / "models" / name).stat().st_size > 0
+        for name in ("yolo26s-pose.onnx", "yolo11n-pose.onnx")
+    ):
         return "pose", True
     return "heuristic", False
 

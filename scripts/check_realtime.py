@@ -72,7 +72,8 @@ def main() -> int:
 
     check(
         "realtime.py 顶层无 numpy/onnxruntime/ultralytics/torch 导入",
-        re.search(r"^\s*(import|from)\s+(numpy|onnxruntime|ultralytics|torch)", src, re.M) is None,
+        # 只查模块顶层（第 0 列）：函数里的延迟导入是允许的，正是"没装依赖也能起服务"的做法
+        re.search(r"^(import|from)\s+(numpy|onnxruntime|ultralytics|torch)", src, re.M) is None,
     )
 
     payload = rt.live_payload()

@@ -31,7 +31,7 @@ from vision.config import PROJECT_ROOT, load_config  # noqa: E402
 DEFAULT_JSON = PROJECT_ROOT / "vision" / "configs" / "default.json"
 MODELS = PROJECT_ROOT / "models"
 TMP = PROJECT_ROOT / ".tmp"
-ACTUAL_WEIGHT = "yolo11n-pose.onnx"
+ACTUAL_WEIGHT = "yolo26s-pose.onnx"
 
 try:  # onnxruntime 是 A 侧可选依赖，没装就跳过加载类断言
     import onnxruntime  # noqa: F401

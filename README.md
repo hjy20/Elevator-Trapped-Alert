@@ -141,7 +141,7 @@ Elevator-Trapped-Alert/
 ├── service/             C：FastAPI + RDS/SQLite + Redis/内存 双适配 + 实时画面 + 上传链路（upload*.py）
 ├── dashboard/           C：六页运营控制台（原生 HTML/CSS/JS，不装 Node）
 ├── demo_upload/         ★ 可直接上传的三段素材（困人 / 晕倒 / 对照，见其 README）
-├── models/              yolo11n-pose.onnx（上传 / 实时姿态推理权重）
+├── models/              yolo26s-pose.onnx（主）+ yolo11n-pose.onnx（回退），上传 / 实时姿态推理权重
 ├── scripts/             C：自检 / 造数据 / 回放 / 冒烟 / 部署 / 上传 / 前端验收
 ├── docs/                spec/（设计文档）+ DEPLOY / TECH_DOC / DATA_DICT / PPT / 视频脚本
 ├── requirements.lock.txt  ★ 全队唯一安装依据（LOCK-1.0，Python 3.10/3.11）
@@ -282,7 +282,7 @@ python scripts/check_frontend.py --strict       # 前端静态断言（见下方
 > 自动配关键点真值。因此这条演示验证的是「判定规则 + 告警联动 + 工作台呈现」，
 > **不代表真实监控画面的识别精度**；换成手机实拍视频后走的才是 YOLO 真推理。
 
-上传真实视频时，`models/yolo11n-pose.onnx` 存在则自动走姿态档（`feature_mode=pose`），
+上传真实视频时，`models/` 下有姿态权重（优先 `yolo26s-pose.onnx`，回退 `yolo11n-pose.onnx`）就自动走姿态档（`feature_mode=pose`），
 逐帧算 `fall_prob`；倒地持续 ≥3 s 且画面里有人 → 产出 `urgency=3 / 有人倒地`（离线视频专用）。
 实时摄像头仍按 `RP-008` 封顶 U2，不会因为姿态线索伪造 U3。
 

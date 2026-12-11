@@ -2,8 +2,8 @@
   "model": {
     "backend": "auto",
     "weights": "models/yolov8n-pose.pt",
-    "onnx": "models/yolo11n-pose.onnx",
-    "imgsz": 480,
+    "onnx": "models/yolo26s-pose.onnx",
+    "imgsz": 640,
     "conf": 0.30,
     "iou": 0.45,
     "max_det": 12,

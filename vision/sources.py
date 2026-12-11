@@ -341,9 +341,50 @@ class OnnxPoseBackend(PoseBackend):
         raw = np.asarray(outputs[0])
         if raw.ndim == 3:
             raw = raw[0]
+        # YOLO26 的导出是端到端（NMS-free）的 (max_det, 6 + 17*3)：
+        # [x1,y1,x2,y2, conf, cls] + 17×(x,y,conf)，坐标是 letterbox 像素。
+        # 和 v8/v11 的 (56, 8400) 完全是两种排布，必须分开解。
+        if raw.ndim == 2 and raw.shape[1] == 57:
+            return self._decode_e2e(raw, scale, pad_x, pad_y, image.shape)
         if raw.shape[0] < raw.shape[1]:          # (56, N) -> (N, 56)
             raw = raw.T
         return self._decode(raw, scale, pad_x, pad_y, image.shape)
+
+    def _to_person(
+        self, box: np.ndarray, kpts: np.ndarray, score: float, scale: float,
+        pad_x: int, pad_y: int, shape: Sequence[int],
+    ) -> Person:
+        h, w = shape[:2]
+        out_box = np.asarray(box, dtype=np.float32).copy()
+        out_box[[0, 2]] = (out_box[[0, 2]] - pad_x) / scale
+        out_box[[1, 3]] = (out_box[[1, 3]] - pad_y) / scale
+        out_box[[0, 2]] = np.clip(out_box[[0, 2]], 0, w)
+        out_box[[1, 3]] = np.clip(out_box[[1, 3]], 0, h)
+        person_kpts = np.asarray(kpts, dtype=np.float32).copy()
+        person_kpts[:, 0] = (person_kpts[:, 0] - pad_x) / scale
+        person_kpts[:, 1] = (person_kpts[:, 1] - pad_y) / scale
+        return Person(keypoints=person_kpts, score=float(score), bbox=out_box)
+
+    def _decode_e2e(
+        self, preds: np.ndarray, scale: float, pad_x: int, pad_y: int,
+        shape: Sequence[int],
+    ) -> List[Person]:
+        model_cfg = self.cfg.model
+        if preds.size == 0:
+            return []
+        scores = preds[:, 4]
+        keep = scores >= model_cfg.conf
+        preds, scores = preds[keep], scores[keep]
+        if preds.shape[0] == 0:
+            return []
+        order = np.argsort(-scores)[: int(model_cfg.max_det)]
+        persons: List[Person] = []
+        for i in order:
+            kpts = preds[i, 6:6 + 51].reshape(17, 3)
+            persons.append(
+                self._to_person(preds[i, :4], kpts, scores[i], scale, pad_x, pad_y, shape)
+            )
+        return persons
 
     def _decode(self, preds: np.ndarray, scale: float, pad_x: int, pad_y: int, shape: Sequence[int]) -> List[Person]:
         import cv2
@@ -376,19 +417,10 @@ class OnnxPoseBackend(PoseBackend):
         indices = indices[: int(model_cfg.max_det)]
 
         kpts = preds[:, 5:5 + 51].reshape(-1, 17, 3)
-        h, w = shape[:2]
         persons: List[Person] = []
         for i in indices:
-            box = boxes[i].copy()
-            box[[0, 2]] = (box[[0, 2]] - pad_x) / scale
-            box[[1, 3]] = (box[[1, 3]] - pad_y) / scale
-            box[[0, 2]] = np.clip(box[[0, 2]], 0, w)
-            box[[1, 3]] = np.clip(box[[1, 3]], 0, h)
-            person_kpts = kpts[i].copy()
-            person_kpts[:, 0] = (person_kpts[:, 0] - pad_x) / scale
-            person_kpts[:, 1] = (person_kpts[:, 1] - pad_y) / scale
             persons.append(
-                Person(keypoints=person_kpts.astype(np.float32), score=float(scores[i]), bbox=box.astype(np.float32))
+                self._to_person(boxes[i], kpts[i], scores[i], scale, pad_x, pad_y, shape)
             )
         return persons
 
@@ -438,7 +470,7 @@ class SyntheticBackend(PoseBackend):
 
 #: 仓库/历史文档里出现过的姿态 ONNX 权重名。配置名与实际文件名不一致时按顺序回退，
 #: 断网答辩时没人愿意为了一个文件名去重导模型。
-KNOWN_POSE_ONNX = ("yolo11n-pose.onnx", "yolov8n-pose.onnx")
+KNOWN_POSE_ONNX = ("yolo26s-pose.onnx", "yolo11n-pose.onnx", "yolov8n-pose.onnx")
 
 
 def onnx_candidates(cfg: VisionConfig) -> List[Path]:

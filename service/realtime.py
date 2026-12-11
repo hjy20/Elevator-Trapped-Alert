@@ -32,6 +32,8 @@ LIVE_SOURCE_ID = "rt_main"
 WATERMARK = "实时画面 · 非取证"
 FEATURE_MODE_L0 = "realtime_heuristic"
 FEATURE_MODE_L1 = "realtime_pose"
+# 姿态权重候选（按优先级）：yolo26s 精度更高，yolo11n 留作回退
+POSE_ONNX_NAMES = ("yolo26s-pose.onnx", "yolo11n-pose.onnx")
 STREAM_BOUNDARY = "frame"
 
 STATE_DISABLED = "DISABLED"
@@ -184,8 +186,8 @@ def detect_feature_mode(base_dir: Optional[Any] = None) -> str:
     from pathlib import Path
 
     base = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parent.parent
-    onnx = base / "models" / "yolo11n-pose.onnx"
-    if onnx.is_file() and onnx.stat().st_size > 0:
+    if any((base / "models" / name).is_file() and (base / "models" / name).stat().st_size > 0
+           for name in POSE_ONNX_NAMES):
         return FEATURE_MODE_L1
     weights = base / "models" / "yolov8n-pose.pt"
     if (
@@ -296,13 +298,15 @@ def set_door_from_points(x1: float, y1: float, x2: float, y2: float) -> Optional
 
 
 def _pose_model_path() -> Optional[Any]:
-    """解析姿态 onnx 权重路径（可被 RT_POSE_MODEL 覆盖，默认 models/yolo11n-pose.onnx）。"""
+    """解析姿态 onnx 权重路径（可被 RT_POSE_MODEL 覆盖；默认 yolo26s，回退 yolo11n）。"""
     from pathlib import Path
 
     override = str(getattr(config, "RT_POSE_MODEL", "") or "").strip()
-    cand = Path(override) if override else Path(config.BASE_DIR) / "models" / "yolo11n-pose.onnx"
-    if cand.is_file() and cand.stat().st_size > 0:
-        return cand
+    base = Path(config.BASE_DIR) / "models"
+    candidates = [Path(override)] if override else [base / name for name in POSE_ONNX_NAMES]
+    for cand in candidates:
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand
     return None
 
 
@@ -415,32 +419,53 @@ def _box_door_metrics(
 
 
 class _PoseDetector:
-    """YOLO-pose ONNX 人体检测 + 17 关键点（`cv2.dnn`，零新增依赖；RP-001/006/012）。"""
+    """YOLO-pose ONNX 人体检测 + 17 关键点（优先 onnxruntime，回退 cv2.dnn；RP-001/006/012）。
+
+    yolo26s 是端到端 NMS-free 导出，cv2.dnn 跑它比 onnxruntime 慢 3~5 倍，
+    所以装了 onnxruntime 就优先用它；没装时仍可退回 cv2.dnn，零新增依赖的部署形态不受影响。
+    """
 
     def __init__(self, model_path: Any) -> None:
+        import cv2
+
+        self.cv2 = cv2
+        self.session = None
+        self.input_name = ""
+        try:
+            import onnxruntime as ort
+
+            self.session = ort.InferenceSession(
+                str(model_path), providers=["CPUExecutionProvider"]
+            )
+            self.input_name = self.session.get_inputs()[0].name
+        except Exception:  # noqa: BLE001 - 没装 onnxruntime / 模型不兼容时回退 cv2.dnn
+            self.session = None
+        self.net = None if self.session is not None else self._load_cv2(model_path)
+        self.input = 640
+        self.conf = 0.25
+        self.nms = 0.45
+        self.min_ratio = 0.02
+
+    @staticmethod
+    def _load_cv2(model_path: Any) -> Any:
         import os
         import tempfile
         from pathlib import Path
 
         import cv2
 
-        self.cv2 = cv2
         # OpenCV 不能直接读含中文的绝对路径：先落地到 ASCII 临时文件再加载，加载后即删
         data = Path(model_path).read_bytes()
         fd, tmp = tempfile.mkstemp(suffix=".onnx")
         try:
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
-            self.net = cv2.dnn.readNetFromONNX(tmp)
+            return cv2.dnn.readNetFromONNX(tmp)
         finally:
             try:
                 os.remove(tmp)
             except OSError:
                 pass
-        self.input = 640
-        self.conf = 0.25
-        self.nms = 0.45
-        self.min_ratio = 0.02
 
     def detect(self, image: Any) -> Tuple[list, list]:
         cv2 = self.cv2
@@ -459,24 +484,44 @@ class _PoseDetector:
         blob = cv2.dnn.blobFromImage(
             canvas, 1.0 / 255.0, (size, size), swapRB=True, crop=False
         )
-        self.net.setInput(blob)
-        out = self.net.forward()
-        rows = out[0].T  # (8400, 56) = 4 box + 1 conf + 17*3
+        if self.session is not None:
+            out = self.session.run(None, {self.input_name: blob})[0]
+        else:
+            self.net.setInput(blob)
+            out = self.net.forward()
+        raw = out[0]
+        return self._parse(raw, scale, pad_x, pad_y, w, h)
+
+    def _parse(
+        self, raw: Any, scale: float, pad_x: int, pad_y: int, w: int, h: int
+    ) -> Tuple[list, list]:
+        # 两种导出排布：
+        #   v8/v11  (56, 8400) → 转置成 (8400, 56)：4 cxcywh + 1 conf + 17*3
+        #   yolo26  (300, 57)  → 端到端 NMS-free：4 xyxy + conf + cls + 17*3（像素坐标）
+        e2e = raw.ndim == 2 and raw.shape[1] == 57
+        rows = raw if e2e else raw.T
         boxes, scores, kpts = [], [], []
         for row in rows:
             conf = float(row[4])
             if conf < self.conf:
                 continue
-            cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
-            # letterbox 反变换：先减 padding，再除 scale
-            x1 = (cx - bw / 2.0 - pad_x) / scale
-            y1 = (cy - bh / 2.0 - pad_y) / scale
-            dw, dh = bw / scale, bh / scale
+            if e2e:
+                x1 = (float(row[0]) - pad_x) / scale
+                y1 = (float(row[1]) - pad_y) / scale
+                dw = (float(row[2]) - float(row[0])) / scale
+                dh = (float(row[3]) - float(row[1])) / scale
+                kp = row[6:57].reshape(17, 3).astype("float32").copy()
+            else:
+                cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+                # letterbox 反变换：先减 padding，再除 scale
+                x1 = (cx - bw / 2.0 - pad_x) / scale
+                y1 = (cy - bh / 2.0 - pad_y) / scale
+                dw, dh = bw / scale, bh / scale
+                kp = row[5:56].reshape(17, 3).astype("float32").copy()
             if dw < w * self.min_ratio or dh < h * self.min_ratio:
                 continue
             boxes.append([int(x1), int(y1), int(dw), int(dh)])
             scores.append(conf)
-            kp = row[5:56].reshape(17, 3).astype("float32").copy()
             kp[:, 0] = (kp[:, 0] - pad_x) / scale
             kp[:, 1] = (kp[:, 1] - pad_y) / scale
             kpts.append(kp)
