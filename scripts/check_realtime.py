@@ -63,8 +63,12 @@ def main() -> int:
           chunk.startswith(b"--frame\r\n") and b"\xff\xd8" in chunk)
 
     check("无权重时档位为 L0", _feature_mode_empty() == rt.FEATURE_MODE_L0)
-    _onnx = ROOT / "models" / "yolo11n-pose.onnx"
-    if _onnx.is_file():
+    _onnx = next(
+        (ROOT / "models" / n for n in ("yolo26n-pose.onnx", "yolo11n-pose.onnx")
+         if (ROOT / "models" / n).is_file()),
+        None,
+    )
+    if _onnx is not None:
         check("有 onnx 权重时档位为 L1", rt.detect_feature_mode() == rt.FEATURE_MODE_L1)
 
     src = (ROOT / "service" / "realtime.py").read_text(encoding="utf-8")

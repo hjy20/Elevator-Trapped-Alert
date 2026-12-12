@@ -32,6 +32,9 @@ LIVE_SOURCE_ID = "rt_main"
 WATERMARK = "实时画面 · 非取证"
 FEATURE_MODE_L0 = "realtime_heuristic"
 FEATURE_MODE_L1 = "realtime_pose"
+# 姿态 ONNX 权重候选（按优先级）：k 换成新模型时把新文件名放前面即可，
+# 旧的保留在列表里，删掉文件不影响回退。
+_POSE_ONNX_CANDIDATES = ("yolo26n-pose.onnx", "yolo11n-pose.onnx")
 STREAM_BOUNDARY = "frame"
 
 STATE_DISABLED = "DISABLED"
@@ -184,8 +187,12 @@ def detect_feature_mode(base_dir: Optional[Any] = None) -> str:
     from pathlib import Path
 
     base = Path(base_dir) if base_dir is not None else Path(__file__).resolve().parent.parent
-    onnx = base / "models" / "yolo11n-pose.onnx"
-    if onnx.is_file() and onnx.stat().st_size > 0:
+    onnx = next(
+        (base / "models" / name for name in _POSE_ONNX_CANDIDATES
+         if (base / "models" / name).is_file() and (base / "models" / name).stat().st_size > 0),
+        None,
+    )
+    if onnx is not None:
         return FEATURE_MODE_L1
     weights = base / "models" / "yolov8n-pose.pt"
     if (
@@ -296,13 +303,20 @@ def set_door_from_points(x1: float, y1: float, x2: float, y2: float) -> Optional
 
 
 def _pose_model_path() -> Optional[Any]:
-    """解析姿态 onnx 权重路径（可被 RT_POSE_MODEL 覆盖，默认 models/yolo11n-pose.onnx）。"""
+    """解析姿态 onnx 权重路径（可被 RT_POSE_MODEL 覆盖；默认按 _POSE_ONNX_CANDIDATES 顺序找）。"""
     from pathlib import Path
 
     override = str(getattr(config, "RT_POSE_MODEL", "") or "").strip()
-    cand = Path(override) if override else Path(config.BASE_DIR) / "models" / "yolo11n-pose.onnx"
-    if cand.is_file() and cand.stat().st_size > 0:
-        return cand
+    if override:
+        cand = Path(override)
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand
+        return None
+    models_dir = Path(config.BASE_DIR) / "models"
+    for name in _POSE_ONNX_CANDIDATES:
+        cand = models_dir / name
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand
     return None
 
 

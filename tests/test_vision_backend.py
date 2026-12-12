@@ -31,7 +31,11 @@ from vision.config import PROJECT_ROOT, load_config  # noqa: E402
 DEFAULT_JSON = PROJECT_ROOT / "vision" / "configs" / "default.json"
 MODELS = PROJECT_ROOT / "models"
 TMP = PROJECT_ROOT / ".tmp"
-ACTUAL_WEIGHT = "yolo11n-pose.onnx"
+# 首选权重（换模型时只改这一行）；库里没有就退到上一代，保证测试在有任意一代权重时仍可跑。
+ACTUAL_WEIGHT = "yolo26n-pose.onnx"
+FALLBACK_WEIGHT = "yolo11n-pose.onnx"
+if not (MODELS / ACTUAL_WEIGHT).exists() and (MODELS / FALLBACK_WEIGHT).exists():
+    ACTUAL_WEIGHT = FALLBACK_WEIGHT
 
 try:  # onnxruntime 是 A 侧可选依赖，没装就跳过加载类断言
     import onnxruntime  # noqa: F401

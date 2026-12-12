@@ -175,9 +175,9 @@
       <input type="file" id="upKpts" accept=".jsonl,application/json,text/plain" />
       <div class="up-hint">留空＝服务端自动处理：内置演示片段会自动配上它自己的关键点真值，其它视频走 YOLO 现场推理</div>
 
-      <label for="upDevice">设备编号</label>
-      <input type="text" id="upDevice" maxlength="24" placeholder="例：ELEV-3F-001" autocomplete="off" />
-      <div class="up-hint">不要使用演示设备 ELEV-DEMO-001</div>
+      <label for="upDevice">设备编号（可选，随便填）</label>
+      <input type="text" id="upDevice" maxlength="24" placeholder="留空＝自动记为 UPLOAD-AUTO" autocomplete="off" />
+      <div class="up-hint">不校验格式；想区分不同电梯就填个好认的名字（如「A栋-1号梯」）。不要用演示设备 ELEV-DEMO-001</div>
 
       <label for="upStart">录制时间（不是现在）</label>
       <input type="datetime-local" id="upStart" step="1" />
@@ -1791,7 +1791,6 @@ const UP_POLL_MS = 1200;
 const UP_MAX_BYTES = 209715200;
 const UP_MIN_MS = 4000;
 const UP_MAX_MS = 600000;
-const UP_DEV_RE = /^[A-Z0-9][A-Z0-9-]{2,23}$/;
 const UP_STATE = { IDLE: "IDLE", VALIDATING: "VALIDATING", INVALID: "INVALID", UPLOADING: "UPLOADING",
   PROCESSING: "PROCESSING", SUCCESS: "SUCCESS", FAILED: "FAILED", CANCELLED: "CANCELLED" };
 const UP_STAGE = { queued: "排队中", probe: "探测中", extract: "抽帧中", extract_frames: "抽帧中",
@@ -1885,10 +1884,10 @@ function upValidate() {
       if (upLastFileMeta.durationMs > UP_MAX_MS) errs.push("视频超过 10 分钟");
     }
   }
-  const dev = upDeviceEl.value.trim().toUpperCase();
-  if (!dev) errs.push("请填写设备编号");
-  else if (dev === "ELEV-DEMO-001") errs.push("不能使用演示设备 ELEV-DEMO-001");
-  else if (!UP_DEV_RE.test(dev)) errs.push("设备编号格式不对（例：ELEV-3F-001）");
+  // 设备编号不校验格式（未投入具体场景）：留空由服务端自动记为 UPLOAD-AUTO
+  const dev = upDeviceEl.value.trim();
+  if (dev === "ELEV-DEMO-001") errs.push("ELEV-DEMO-001 是演示设备保留编号，换个名字或留空即可");
+  else if (dev.length > 24) errs.push("设备编号最多 24 个字符");
   if (!$("upStart").value) errs.push("请填写录制时间");
   else { const ms = upParseStartMs(); if (!ms || String(ms).length !== 13) errs.push("录制时间缺失或格式异常"); }
   const roi = upRoiEl.value.trim();
@@ -2000,7 +1999,7 @@ function upSend() {
   xhr.open("POST", "/api/v1/upload/video");
   xhr.timeout = 0;
   xhr.setRequestHeader("Content-Type", "video/mp4");
-  xhr.setRequestHeader("X-Upload-Device-Id", upHeaderSafe(upDeviceEl.value.trim().toUpperCase()));
+  xhr.setRequestHeader("X-Upload-Device-Id", upHeaderSafe(upDeviceEl.value.trim()));
   xhr.setRequestHeader("X-Upload-Start-Ts-Ms", String(upStartMs));
   const loc = upFloorEl.value.trim();
   if (loc) xhr.setRequestHeader("X-Upload-Location", upHeaderSafe(loc));
@@ -2437,7 +2436,6 @@ $("upFile").addEventListener("change", function () {
   const el = $(id);
   el.addEventListener("input", upRefreshSubmitGate);
   el.addEventListener("blur", function () {
-    if (id === "upDevice") el.value = el.value.trim().toUpperCase();
     upRefreshSubmitGate();
   });
 });
@@ -2449,7 +2447,7 @@ $("upForm").addEventListener("submit", function (e) {
   if (errs.length) { upRefreshSubmitGate(); return; }
   upStartMs = upParseStartMs();
   try {
-    localStorage.setItem(UP_PREF.device, upDeviceEl.value.trim().toUpperCase());
+    localStorage.setItem(UP_PREF.device, upDeviceEl.value.trim());
     localStorage.setItem(UP_PREF.floor, upFloorEl.value.trim());
   } catch (err) {}
   upSend();

@@ -438,7 +438,7 @@ class SyntheticBackend(PoseBackend):
 
 #: 仓库/历史文档里出现过的姿态 ONNX 权重名。配置名与实际文件名不一致时按顺序回退，
 #: 断网答辩时没人愿意为了一个文件名去重导模型。
-KNOWN_POSE_ONNX = ("yolo11n-pose.onnx", "yolov8n-pose.onnx")
+KNOWN_POSE_ONNX = ("yolo26n-pose.onnx", "yolo11n-pose.onnx", "yolov8n-pose.onnx")
 
 
 def onnx_candidates(cfg: VisionConfig) -> List[Path]:

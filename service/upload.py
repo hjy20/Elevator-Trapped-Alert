@@ -90,7 +90,11 @@ ERROR_CODES: Tuple[str, ...] = (
 )
 
 _STATES: Tuple[str, ...] = ("received", "extracted", "judged", "reported", "failed")
-_DEVICE_RE = re.compile(r"^[A-Z0-9][A-Z0-9-]{2,23}$")
+# 设备编号不再做格式约束（未投入具体使用场景，演示/试用阶段随便填）。
+# 只保留两个技术约束：去掉控制字符、限长 24（看板列宽与上传幂等键都按这个长度设计）。
+_DEVICE_MAX_LEN = 24
+_AUTO_DEVICE_ID = "UPLOAD-AUTO"          # 留空时的自动编号（固定值，保证同文件重传仍幂等）
+_DEVICE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _DEMO_DEVICE_ID = "ELEV-DEMO-001"
 _DURATION_TOLERANCE_MS = 40
 _TS_MIN = 10 ** 12
@@ -308,12 +312,25 @@ def parse_ts13(value: Any) -> Optional[int]:
 
 
 def parse_device_id(value: Any) -> str:
-    text = str(value if value is not None else "").strip()
-    if not text or _DEVICE_RE.match(text) is None or text == _DEMO_DEVICE_ID:
+    """设备编号：**不校验格式**，随便填；留空自动记为 ``UPLOAD-AUTO``。
+
+    为什么不校验：本项目尚未接入具体使用场景，现场设备命名规则未知，
+    强行要求 ``ELEV-3F-001`` 这种格式只会挡住试用者。上传链路本身不依赖
+    设备号的构成，它只用于看板分组与上传幂等键（同设备 + 同文件 = 同一条记录）。
+    因此这里只做三件必要的事：兼容前端对非 ASCII 做的 URL 编码、去掉控制字符、限长 24。
+    """
+    text = str(value if value is not None else "")
+    if "%" in text:                       # 前端对中文等非 ASCII 做了 encodeURIComponent
+        text = urllib.parse.unquote(text)
+    text = _DEVICE_CTRL_RE.sub(" ", text).strip()
+    text = " ".join(text.split())[:_DEVICE_MAX_LEN]
+    if not text:
+        return _AUTO_DEVICE_ID
+    if text == _DEMO_DEVICE_ID:
         raise UploadError(
             400,
             "UP_BAD_DEVICE_ID",
-            "设备编号格式不对（例：ELEV-3F-001）",
+            "ELEV-DEMO-001 是演示设备的保留编号；随便换个名字，或留空（自动记为 UPLOAD-AUTO）",
             device_id=text,
         )
     return text
