@@ -18,9 +18,15 @@ __pycache__/
 .devenv/
 .tmp/
 
-# --- 模型权重：不进 Git（可由脚本重新获取/导出） ---
+# --- 模型权重 ---
+# ONNX 权重已入库（clone 下来直接能跑，不用另外找权重）：
+#   yolo11n-pose.onnx  11 MB   回退
+#   yolo26n-pose.onnx  12 MB   nano
+#   yolo26s-pose.onnx  40 MB   默认（精度最高，端到端 NMS-free）
+# 只忽略 ultralytics 的 .pt 源权重和导出中间产物。
 models/*.pt
-models/*.onnx
+models/*.pth
+models/*.torchscript
 
 # --- 实拍原始素材：体积大、可能涉及肖像 ---
 data/raw/*
