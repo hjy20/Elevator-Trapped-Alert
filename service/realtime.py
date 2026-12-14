@@ -138,6 +138,7 @@ class LiveStatus:
     door_pry: bool = False
     door_near: bool = False
     hand_open: bool = False
+    hand_open_both: bool = False
     door_forced_open: bool = False
     door_approach: float = 0.0
     door_roi: str = door_svc.SOURCE_UNIDENTIFIED
@@ -1272,7 +1273,7 @@ class _Worker(threading.Thread):
                             )
                     except (TypeError, ValueError, IndexError):
                         continue
-            action_people.append((person_index, approach, wrist_samples))
+            action_people.append((person_index, approach, wrist_samples, box))
         action = self._door_action.push(
             ts, action_people, self._door, width, height
         )
@@ -1543,19 +1544,28 @@ class _Worker(threading.Thread):
                         int(count),
                     )
                 elif fire_pry:
-                    action_event = door_action.event
+                    # 双手扒门（两只手反向撑开）比单手更明确，优先报它
+                    is_both = door_action.event_both is not None
+                    action_event = (
+                        door_action.event_both if is_both else door_action.event
+                    )
+                    gesture_text = (
+                        "双手向左右两侧撑开" if is_both else "单手从门缝向外拉开"
+                    )
                     self._emit_anomaly(
                         ts,
                         "pry",
                         2,
-                        0.68,
+                        0.72 if is_both else 0.68,
                         [
                             "door_forced_open=true",
+                            "hand_open_gesture=both" if is_both else "hand_open_gesture=single",
                             "door_approach=%.2f >= %.2f"
                             % (float(door_action.approach), DOOR_NEAR_THRESHOLD),
                             "hand_open_motion=true",
-                            "手从门缝向外拉开 %.0fpx（持续贴门 %.1fs）"
+                            "%s %.0fpx（持续贴门 %.1fs）"
                             % (
+                                gesture_text,
                                 action_event.pull_px if action_event else 0.0,
                                 float(door_action.near_seconds),
                             ),
@@ -1689,6 +1699,7 @@ class _Worker(threading.Thread):
                     self.status.door_pry = bool(pry_bool)
                     self.status.door_near = bool(door_near_bool)
                     self.status.hand_open = bool(door_action.hand_open)
+                    self.status.hand_open_both = bool(door_action.hand_open_both)
                     self.status.door_forced_open = bool(door_forced_bool)
                     self.status.blackout = bool(blackout_bool)
                     self.status.blackout_sec = round(float(blackout_sec), 1)
@@ -1838,7 +1849,7 @@ def live_payload() -> Dict[str, Any]:
     # 诊断片段（只进 note，不进 Decision.reason）：现场排障时一眼看到倒地/夹门两个线索
     note += (
         " fall=%d fall_prob=%.2f stuck_at_door=%d door_pry=%d door_approach=%.2f door_roi=%s"
-        " door_near=%d hand_open=%d door_forced_open=%d"
+        " door_near=%d hand_open=%d hand_open_both=%d door_forced_open=%d"
         " blackout=%d luma=%.0f trap_door=%.2f trap_persons=%d dwell_live=%.1f"
     ) % (
         1 if status.fall else 0,
@@ -1849,6 +1860,7 @@ def live_payload() -> Dict[str, Any]:
         status.door_roi,
         1 if status.door_near else 0,
         1 if status.hand_open else 0,
+        1 if status.hand_open_both else 0,
         1 if status.door_forced_open else 0,
         1 if status.blackout else 0,
         float(status.luma),
@@ -1889,6 +1901,7 @@ def live_payload() -> Dict[str, Any]:
         "door_pry": bool(status.door_pry),
         "door_near": bool(status.door_near),
         "hand_open": bool(status.hand_open),
+        "hand_open_both": bool(status.hand_open_both),
         "door_forced_open": bool(status.door_forced_open),
         "door_approach": round(float(status.door_approach), 2),
         "door_roi": status.door_roi,

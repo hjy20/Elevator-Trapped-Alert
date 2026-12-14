@@ -272,6 +272,8 @@ class FeatureResult:
     hand_stuck_ts: List[int] = field(default_factory=list)
     # 「持续贴门 + 同一人手从门缝向外拉开」同时成立的帧时间戳
     door_forced_ts: List[int] = field(default_factory=list)
+    # 其中属于「双手反向撑开」的帧（更强的手势证据）
+    door_forced_both_ts: List[int] = field(default_factory=list)
     # 整段里各姿态出现的次数（upright / crouch / lying / unknown），用于给告警补判据
     posture_counts: Dict[str, int] = field(default_factory=dict)
 
@@ -639,6 +641,7 @@ class Cv2PoseBackend:
         button_unreach_ts: List[int] = []
         hand_stuck_ts: List[int] = []
         door_forced_ts: List[int] = []
+        door_forced_both_ts: List[int] = []
         posture_counts: Dict[str, int] = {}
         button_panel: Optional[Any] = None
         button_scan_samples = 0
@@ -871,12 +874,14 @@ class Cv2PoseBackend:
                                     )
                             except (TypeError, ValueError, IndexError):
                                 continue
-                        action_people.append((person_index, approach, wrist_samples))
+                        action_people.append((person_index, approach, wrist_samples, box))
                     action = door_action_tracker.push(
                         int(ts), action_people, door, width, height
                     )
                     if action.forced:
                         door_forced_ts.append(int(ts))
+                        if action.event_both is not None:
+                            door_forced_both_ts.append(int(ts))
                 # 每帧都写一条关键点（未采样的帧沿用上一帧），供回放逐帧显示每个人
                 kpts_rows.append(
                     {
@@ -921,6 +926,7 @@ class Cv2PoseBackend:
             button_unreach_ts=button_unreach_ts,
             hand_stuck_ts=hand_stuck_ts,
             door_forced_ts=door_forced_ts,
+            door_forced_both_ts=door_forced_both_ts,
             posture_counts=posture_counts,
         )
 
@@ -998,6 +1004,7 @@ def extract_rows(
                 button_unreach_ts=result.button_unreach_ts,
                 hand_stuck_ts=result.hand_stuck_ts,
                 door_forced_ts=result.door_forced_ts,
+                door_forced_both_ts=result.door_forced_both_ts,
                 posture_counts=result.posture_counts,
             )
         return result

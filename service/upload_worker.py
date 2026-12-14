@@ -215,6 +215,7 @@ def write_button_info(path: Path, result: FeatureResult) -> None:
         "unreach_ts": [int(v) for v in (result.button_unreach_ts or [])],
         "hand_stuck_ts": [int(v) for v in (result.hand_stuck_ts or [])],
         "door_forced_ts": [int(v) for v in (result.door_forced_ts or [])],
+        "door_forced_both_ts": [int(v) for v in (result.door_forced_both_ts or [])],
         "posture_counts": dict(result.posture_counts or {}),
     }
     _atomic_write_text(path, json.dumps(payload, ensure_ascii=False))
@@ -391,11 +392,16 @@ def apply_door_forced_evidence(
             out.append(decision)
             continue
         hold_sec = _stuck_run_seconds(stamps, ts)
+        # 双手扒门（两只手反向撑开）与单手拉动共用时间戳，靠 gesture 区分强度
+        both_stamps = [int(v) for v in (info.get("door_forced_both_ts") or [])]
+        is_both = any(abs(ts - item) <= tolerance_ms for item in both_stamps)
+        gesture_text = "双手向左右两侧撑开" if is_both else "单手从门缝向外拉开"
         extra = [
             "door_forced_open=true",
+            "hand_open_gesture=both" if is_both else "hand_open_gesture=single",
             "hand_open_motion=true",
             "door_approach>=0.80",
-            "贴门并扒门持续 %.1fs" % hold_sec,
+            "持续贴门 + %s（%.1fs）" % (gesture_text, hold_sec),
         ]
         if str(decision.event_type) == "normal" and not decision.trapped:
             out.append(

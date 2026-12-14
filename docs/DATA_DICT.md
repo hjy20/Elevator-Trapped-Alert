@@ -474,6 +474,9 @@ python vision/infer.py --case demo_faint --backend yolo
 | `door.near_ratio` | 0.12 | 距门缝多近算"贴" | 更容易判贴门 |
 | `DOOR_NEAR_THRESHOLD` | 0.80 | 「贴门扒门」所需的 door_approach；且门区须人工标定 | 调低更容易触发，也会纳入路过门口的人 |
 | `DOOR_NEAR_PERSIST_SEC` | 3.0 | 贴门需持续多久，并与同一人手腕外拉动作联合判据 | 调低响应更快，误报风险更高 |
+| `HAND_OPEN_BOTH_RATIO` | 0.06 | 双手扒门时每只手至少拉开的门宽比例 | 调低更敏感，也会纳入张臂等非扒门动作 |
+| `HAND_OPEN_BOTH_SPREAD_RATIO` | 0.14 | 双手总开度占门宽比例 | 同上 |
+| `HAND_OPEN_BOTH_MAX_Y_RATIO` | 0.65 | 双手必须落在门区上 65% 高度内（排除贴地张臂） | 调高会重新纳入躺卧姿态 |
 | `door.persist_sec` | 1.0 | 手需持续时长 | 更抗抖、响应更慢 |
 | `crowd.saturation` | 0.55 | 面积占比满员值 | 拥挤度更敏感 |
 | `quality.min_visible_kpts` | 8 | 判"可信"的可见点数 | 更容易判不可信（降级） |

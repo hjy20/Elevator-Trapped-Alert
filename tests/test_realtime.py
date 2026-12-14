@@ -320,7 +320,7 @@ class PayloadTest(unittest.TestCase):
             "door_pry", "door_approach", "door_roi", "door_box", "door_conf",
             "dwell_live_sec", "blackout", "blackout_sec", "luma",
             "button_box", "button_conf", "button_source", "button_unreachable", "button_fall",
-            "door_near", "hand_open", "door_forced_open",
+            "door_near", "hand_open", "hand_open_both", "door_forced_open",
             "trap_door", "trap_persons", "kpts_source",
         }
         self.assertEqual(set(payload.keys()), expected)

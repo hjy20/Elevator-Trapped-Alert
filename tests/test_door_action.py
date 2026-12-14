@@ -114,6 +114,75 @@ class DoorActionTrackerTest(unittest.TestCase):
         self.assertFalse(any(s.forced for s in states))
 
 
+class TwoHandOpenTest(unittest.TestCase):
+    """双手同时向左右两侧撑开才是「双手扒门」，同向移动不算。"""
+
+    @staticmethod
+    def _run(seq):
+        tracker = DoorActionTracker()
+        states = []
+        for index, (lx, rx) in enumerate(seq):
+            samples = []
+            if lx:
+                samples.append((9, float(lx), 400.0))
+            if rx:
+                samples.append((10, float(rx), 400.0))
+            states.append(tracker.push(index * 200, [("p1", 1.0, samples)], DOOR, WIDTH, HEIGHT))
+        return states
+
+    def test_opposite_outward_pull_triggers_both(self):
+        seq = [(500, 510), (480, 530), (450, 560), (410, 600), (380, 640), (370, 650)]
+        states = self._run(seq + [(370, 650)] * 12)
+        self.assertTrue(any(s.hand_open_both for s in states))
+        self.assertTrue(states[-1].forced)
+        self.assertEqual(states[-1].gesture, "both")
+        self.assertIsNotNone(states[-1].event_both)
+        self.assertGreater(states[-1].event_both.pull_px, 0)
+
+    def test_same_direction_is_not_both_hands(self):
+        seq = [(500, 510), (530, 540), (560, 570), (600, 610), (640, 650)]
+        states = self._run(seq + [(660, 670)] * 12)
+        self.assertFalse(any(s.hand_open_both for s in states))
+        # 单手判据仍会命中（任一只手确实向外拉了），这是既有行为
+        self.assertEqual(states[-1].gesture, "single")
+
+    def test_static_hands_do_not_trigger(self):
+        states = self._run([(500, 510)] * 20)
+        self.assertFalse(any(s.hand_open_both for s in states))
+        self.assertFalse(any(s.forced for s in states))
+
+    def test_start_far_from_seam_does_not_trigger(self):
+        seq = [(300, 700), (290, 710), (280, 720), (270, 730), (260, 740)]
+        states = self._run(seq + [(260, 740)] * 12)
+        self.assertFalse(any(s.hand_open_both for s in states))
+        self.assertFalse(any(s.forced for s in states))
+
+    def test_single_hand_still_works(self):
+        seq = [(500, 0), (480, 0), (450, 0), (410, 0), (380, 0)]
+        states = self._run(seq + [(370, 0)] * 12)
+        self.assertFalse(any(s.hand_open_both for s in states))
+        self.assertTrue(states[-1].forced)
+        self.assertEqual(states[-1].gesture, "single")
+
+    def test_both_hands_need_near_door(self):
+        tracker = DoorActionTracker()
+        states = []
+        seq = [(500, 510), (480, 530), (450, 560), (410, 600), (380, 640), (370, 650)]
+        for index, (lx, rx) in enumerate(seq + [(370, 650)] * 12):
+            states.append(
+                tracker.push(
+                    index * 200,
+                    [("p1", 0.20, [(9, float(lx), 400.0), (10, float(rx), 400.0)])],
+                    DOOR,
+                    WIDTH,
+                    HEIGHT,
+                )
+            )
+        self.assertTrue(any(s.hand_open_both for s in states))
+        # 离门远：动作成立但不算「贴门扒门」
+        self.assertFalse(any(s.forced for s in states))
+
+
 class DoorForcedDecisionTest(unittest.TestCase):
     def _normal(self, ts=1000):
         return Decision(
@@ -142,6 +211,21 @@ class DoorForcedDecisionTest(unittest.TestCase):
         decision = self._normal()
         out = worker.apply_door_forced_evidence([decision], {"door_forced_ts": []})
         self.assertEqual(out, [decision])
+
+    def test_both_hands_gesture_is_labelled(self):
+        out = worker.apply_door_forced_evidence(
+            [self._normal(1000)],
+            {"door_forced_ts": [1000], "door_forced_both_ts": [1000]},
+        )
+        self.assertIn("hand_open_gesture=both", out[0].reason)
+        self.assertTrue(any("双手向左右两侧撑开" in item for item in out[0].reason))
+
+    def test_single_hand_gesture_default(self):
+        out = worker.apply_door_forced_evidence(
+            [self._normal(1000)],
+            {"door_forced_ts": [1000], "door_forced_both_ts": []},
+        )
+        self.assertIn("hand_open_gesture=single", out[0].reason)
 
 
 if __name__ == "__main__":

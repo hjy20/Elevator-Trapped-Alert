@@ -125,7 +125,9 @@
       return /fall=true/.test(text) ? "倒地 · 手卡门" : "手卡门（手/腕夹在门缝）";
     }
     if (/door_forced_open=true/.test(text)) {
-      return (a && a.event_type) === "faint" ? "倒地 · 贴门扒门" : "贴门扒门";
+      var both = /hand_open_gesture=both/.test(text);
+      var label = both ? "贴门双手扒门" : "贴门扒门";
+      return (a && a.event_type) === "faint" ? "倒地 · " + label : label;
     }
     if (/blackout=true/.test(text)) return "画面黑屏";
     if (/door_stuck=true/.test(text)) return "卡门";
@@ -681,7 +683,10 @@
       if (fall != null && fall >= 0.7) { title = "倒地风险"; chip = "紧急 · U3"; chipCls = "u3"; }
       else if (v.blackout) { title = "画面持续黑屏"; chip = "告警 · U2"; chipCls = "u2"; }
       else if (v.button_unreachable) { title = "够不到紧急按钮"; chip = "告警 · U2"; chipCls = "u2"; }
-      else if (v.door_forced_open) { title = "贴门并扒门"; chip = "告警 · U2"; chipCls = "u2"; }
+      else if (v.door_forced_open) {
+        title = v.hand_open_both ? "双手扒门" : "贴门扒门";
+        chip = "告警 · U2"; chipCls = "u2";
+      }
       else if (v.door_stuck) { title = "卡门异常"; chip = "告警 · U2"; chipCls = "u2"; }
       else if (v.door_pry) {
         title = "手部贴近门缝 · 未构成贴门扒门"; chip = "观察 · U1"; chipCls = "u1";
@@ -736,7 +741,9 @@
       rs.push(reasonRow("warn", "人体框持续压在门区 · <b>判定卡门</b>"));
     }
     if (v && v.mode === "live" && v.door_forced_open) {
-      rs.push(reasonRow("warn", "持续贴门 ≥0.80 + 手从门缝向外拉开 · <b>判定贴门扒门</b>"));
+      rs.push(reasonRow("warn", (v.hand_open_both
+        ? "持续贴门 ≥0.80 + <b>双手向左右两侧撑开</b>"
+        : "持续贴门 ≥0.80 + 手从门缝向外拉开") + " · <b>判定扒门</b>"));
     }
     if (v && v.mode === "live" && v.door_pry) {
       rs.push(reasonRow("na", "腕部贴近门缝（仅辅助证据，不单独报警）"));

@@ -71,7 +71,7 @@
 
     if (!keypointsOK) setStatus("关键点低可信", "warn");
     else if (fall != null && fall >= 0.7) setStatus("倒地风险", "off");
-    else if (v.door_forced_open) setStatus("贴门并扒门", "off");
+    else if (v.door_forced_open) setStatus(v.hand_open_both ? "双手扒门" : "贴门扒门", "off");
     else if (door != null && door >= 0.8) setStatus("持续贴门 · 未见扒门动作", "warn");
     else if (n == null) setStatus("人数未知", "warn");
     else if (n === 0) setStatus("画面无人", "");
