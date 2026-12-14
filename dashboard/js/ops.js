@@ -87,6 +87,7 @@
     server: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>',
     menu: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>',
+    camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5A1.5 1.5 0 0 1 5 7h2l1.5-2h7L17 7h2a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5v-9Z"/><circle cx="12" cy="13" r="3.5"/></svg>',
     alertT: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 21.5 20h-19L12 3.5Z"/><path d="M12 10v4"/><path d="M12 17h.01"/></svg>',
     clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
     elevator: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M12 3.5v17"/><path d="M8.4 9.5 9.8 8l1.4 1.5"/><path d="M15.6 14.5 14.2 16l-1.4-1.5"/></svg>',
@@ -214,9 +215,9 @@
           '<header class="o-top">' +
             '<button type="button" class="o-burger" id="oBurger" aria-label="收起菜单">' + ICON.menu + "</button>" +
             '<div class="o-crumb"><span>运营中心</span><i>/</i><b id="oCrumbNow">运营总览</b></div>' +
-            '<label class="o-search">' + ICON.search +
-              '<input id="oSearchInput" type="text" placeholder="搜索电梯、告警、设备…" aria-label="搜索">' +
-              "<kbd>⌘K</kbd></label>" +
+            // 顶栏搜索框已移除：实时监控页改为摄像头权限入口（点击弹浏览器权限提示框）
+            '<button type="button" class="o-btn o-cam-perm" id="oCamPermBtn" hidden>' + ICON.camera +
+              '<span id="oCamPermText">开启摄像头权限</span></button>' +
             '<div class="o-top-right">' +
               '<span class="o-clock" id="oClock">—</span>' +
               '<button type="button" class="o-bell" id="oThemeTop" aria-label="切换界面明暗"></button>' +
@@ -362,16 +363,7 @@
     $("#oBell").addEventListener("click", function () {
       toast("演示环境未配置通知通道 · 通知中心暂无数据");
     });
-    $("#oSearchInput").addEventListener("keydown", function (e) {
-      if (e.key !== "Enter") return;
-      var q = $("#oSearchInput").value.trim();
-      go("alerts");
-      if (q && state.alBuilt) {
-        state.alQuery = q;
-        $("#oAlSearch").value = q;
-        renderAlertsPage();
-      }
-    });
+    $("#oCamPermBtn").addEventListener("click", requestCamPermission);
     window.addEventListener("resize", function () {
       renderTrend();
       drawSignal();
@@ -386,6 +378,65 @@
     el.classList.add("show");
     clearTimeout(el.__t);
     el.__t = setTimeout(function () { el.classList.remove("show"); }, 2200);
+  }
+
+  /* ---------- 摄像头权限（实时监控页顶栏入口） ---------- */
+  function camPermLabel(perm) {
+    if (perm === "granted") return "摄像头已授权";
+    if (perm === "denied") return "权限被拒 · 点击重试";
+    return "开启摄像头权限";
+  }
+
+  function paintCamPerm(perm) {
+    var btn = $("#oCamPermBtn");
+    var txt = $("#oCamPermText");
+    if (txt) txt.textContent = camPermLabel(perm);
+    if (btn) btn.classList.toggle("granted", perm === "granted");
+  }
+
+  // 进实时页时读一次浏览器权限状态；权限变化（用户在站点设置里改）同步刷新按钮。
+  function syncCamPermState() {
+    paintCamPerm(state.camPerm);
+    if (!(navigator.permissions && navigator.permissions.query)) return;
+    navigator.permissions.query({ name: "camera" }).then(function (p) {
+      state.camPerm = p.state;
+      paintCamPerm(p.state);
+      p.onchange = function () {
+        state.camPerm = p.state;
+        paintCamPerm(p.state);
+      };
+    }).catch(function () { /* 个别浏览器不支持 camera 查询，保持按钮默认文案 */ });
+  }
+
+  // 点击 → getUserMedia 触发浏览器原生权限提示框；授权即开启权限。
+  // 画面采集在服务端进行，这里拿到授权后立即释放浏览器侧的流，只保留权限状态。
+  function requestCamPermission() {
+    var btn = $("#oCamPermBtn");
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast("当前环境不支持摄像头权限申请（需 localhost 或 HTTPS 访问）");
+      return;
+    }
+    if (btn) btn.disabled = true;
+    navigator.mediaDevices.getUserMedia({ video: true }).then(function (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      state.camPerm = "granted";
+      paintCamPerm("granted");
+      toast("摄像头权限已开启");
+      refreshAll();
+    }).catch(function (err) {
+      var name = (err && err.name) || "";
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        state.camPerm = "denied";
+        paintCamPerm("denied");
+        toast("摄像头权限被拒绝：请在浏览器地址栏左侧的站点设置里允许摄像头，然后重试");
+      } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+        toast("未检测到可用摄像头设备，请连接摄像头后重试");
+      } else {
+        toast("摄像头权限申请失败：" + (name || "未知错误"));
+      }
+    }).then(function () {
+      if (btn) btn.disabled = false;
+    });
   }
 
   // 上传面板沿用 index.html 里的原生实现，这里只负责把它打开。
@@ -425,6 +476,10 @@
       b.classList.toggle("active", b.getAttribute("data-page") === page);
     });
     $("#oCrumbNow").textContent = CRUMB[page] || page;
+    // 摄像头权限入口只在实时监控页出现
+    var permBtn = $("#oCamPermBtn");
+    if (permBtn) permBtn.hidden = page !== "live";
+    if (page === "live") syncCamPermState();
     Object.keys(PAGE_ID).forEach(function (k) {
       var el = document.getElementById(PAGE_ID[k]);
       if (el) el.hidden = k !== page;
