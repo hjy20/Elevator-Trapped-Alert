@@ -463,10 +463,17 @@ python vision/infer.py --case demo_faint --backend yolo
 | `model.conf` | 0.30 | 检测置信度阈值 | 漏检增多 |
 | `runtime.frame_skip` | 2 | 跳帧数 | 更快、时序分辨率变粗 |
 | `fall.angle_deg` | 60 | 躯干夹角阈值 | 更宽松（易误报） |
+| `fall.shape_enable` | true | 形状塌缩证据总开关（鱼眼俯视机位） | 关闭后只能靠躯干角/头低于髋判倒地 |
+| `fall.shape_aspect_wh` | 0.85 | 人体框 宽/高 ≥ 该值 → 人已被压扁 | 调低更敏感（易误报） |
+| `fall.shape_extent_ratio` | 2.60 | 可见关键点竖向跨度/肩宽 ≤ 该值（站立≈4） | 调高更敏感 |
+| `fall.shape_torso_ratio` | 1.35 | 躯干长度/肩宽 ≤ 该值 → 躯干被透视压短（站立≈2.0~2.4） | 调高更敏感，也会把深弯腰算进来 |
+| `fall.shape_persist_sec` | 1.50 | 形状证据持续多久锁存倒地 | 调低响应更快、误报风险更高 |
 | `fall.window_sec` | 3.0 | 倒地投票窗口 | 更稳、响应更慢 |
 | `fall.vote_ratio` | 0.70 | 窗口内需占比 | 更难触发 |
 | `fall.hip_drop_ratio` | 0.50 | 髋高比（防蹲下） | 更多蹲姿被放过 |
 | `door.near_ratio` | 0.12 | 距门缝多近算"贴" | 更容易判贴门 |
+| `DOOR_NEAR_THRESHOLD` | 0.80 | 「贴门扒门」所需的 door_approach；且门区须人工标定 | 调低更容易触发，也会纳入路过门口的人 |
+| `DOOR_NEAR_PERSIST_SEC` | 3.0 | 贴门需持续多久，并与同一人手腕外拉动作联合判据 | 调低响应更快，误报风险更高 |
 | `door.persist_sec` | 1.0 | 手需持续时长 | 更抗抖、响应更慢 |
 | `crowd.saturation` | 0.55 | 面积占比满员值 | 拥挤度更敏感 |
 | `quality.min_visible_kpts` | 8 | 判"可信"的可见点数 | 更容易判不可信（降级） |

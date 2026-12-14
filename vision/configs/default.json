@@ -27,7 +27,12 @@
     "min_visible_kpts": 6,
     "kpt_conf": 0.30,
     "head_below_hip": true,
-    "sustain_sec": 0.60
+    "sustain_sec": 0.60,
+    "shape_enable": true,
+    "shape_aspect_wh": 0.85,
+    "shape_extent_ratio": 2.60,
+    "shape_min_area_ratio": 0.010,
+    "shape_persist_sec": 1.50
   },
   "door": {
     "roi": "demo_cabin",

@@ -251,6 +251,13 @@ class VisionEngine:
                 "head_below_hip": cfg.fall.head_below_hip,
                 "kpt_conf": cfg.fall.kpt_conf,
                 "min_visible_kpts": cfg.fall.min_visible_kpts,
+                # 鱼眼俯视机位专用（不依赖下肢关键点、与距离无关）
+                "shape_enable": cfg.fall.shape_enable,
+                "shape_aspect_wh": cfg.fall.shape_aspect_wh,
+                "shape_extent_ratio": cfg.fall.shape_extent_ratio,
+                "shape_torso_ratio": cfg.fall.shape_torso_ratio,
+                "shape_min_area_ratio": cfg.fall.shape_min_area_ratio,
+                "shape_persist_sec": cfg.fall.shape_persist_sec,
             },
             "door_approach": {
                 "roi": self.roi.to_dict(),

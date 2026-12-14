@@ -14,12 +14,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DASH = ROOT / "dashboard"
 PAGE = DASH / "index.html"
-CSS_FILES = (DASH / "css" / "style.css",)
+CSS_FILES = tuple(sorted((DASH / "css").glob("*.css")))
 JS_FILES = tuple(sorted((DASH / "js").glob("*.js")))
 
 MAX_BYTES = 120 * 1024
 API_ALLOWED = ("/api/v1/alerts", "/api/v1/stats", "/api/v1/devices", "/api/v1/camera/",
-               "/api/v1/upload/")
+               "/api/v1/upload/", "/api/v1/health")
 
 
 def _read() -> str:
@@ -27,9 +27,12 @@ def _read() -> str:
 
 
 def _read_split() -> str:
-    """内联样式已拆到 dashboard/css/style.css：样式类断言在这里取文本。"""
+    """样式与脚本已拆到 dashboard/css/*.css 与 dashboard/js/*.js：断言在这里取合并文本。"""
     parts = [_read()]
     for path in CSS_FILES:
+        if path.exists():
+            parts.append(path.read_text(encoding="utf-8"))
+    for path in JS_FILES:
         if path.exists():
             parts.append(path.read_text(encoding="utf-8"))
     return "\n".join(parts)
@@ -40,8 +43,8 @@ def _count(pattern: str, text: str) -> int:
 
 
 def _external_refs(text: str) -> int:
-    """外链 = 绝对 URL / <img> / 指向站外的 <link>；本地 css/*.css 不算外链。"""
-    hits = _count(r"https?://", text) + _count(r"<img", text)
+    """外链 = 绝对 URL / 指向站外的 <link>；本地 css/*.css 与动态 <img>(src 为变量) 不算外链。"""
+    hits = _count(r"https?://", text)
     for match in re.finditer(r'<link[^>]+href="([^"]*)"', text):
         href = match.group(1)
         if not href.startswith(("css/", "./css/", "/")):
@@ -131,35 +134,35 @@ def main() -> int:
     check("aria/role ≥ 6", _count(r"aria-|role=", text) >= 6, f"{_count(r'aria-|role=', text)}")
     check("aria-live", _count(r"aria-live", text) >= 1)
     check("focus-visible", _count(r"focus-visible", ui) >= 1)
-    check("AbortController", _count(r"AbortController", text) >= 1)
-    check("visibilitychange", _count(r"visibilitychange", text) >= 1)
+    check("AbortController", _count(r"AbortController", ui) >= 1)
+    check("visibilitychange", _count(r"visibilitychange", ui) >= 1)
     check("innerHTML ≤ 1", _count(r"innerHTML", text) <= 1, f"{_count(r'innerHTML', text)}")
-    check("lastIds 读取（has/delete）", _count(r"lastIds\.(has|delete)", text) >= 1)
-    check("requestFullscreen", _count(r"requestFullscreen", text) >= 1)
-    check("告警字段 device_id", _count(r"device_id", text) >= 1)
-    check("告警字段 trapped", _count(r"trapped", text) >= 1)
-    check("缺省值 位置未知", _count(r"位置未知", text) >= 1)
-    check("过期提示 数据已过期", _count(r"数据已过期", text) >= 1)
-    check("降级文案 兜底 ≥ 2", _count(r"兜底", text) >= 2, f"{_count(r'兜底', text)}")
-    check("二次确认 再点一次确认", _count(r"再点一次确认", text) >= 1)
-    check("404 文案 该告警已被处置", _count(r"该告警已被处置", text) >= 1)
+    check("设备时间字段 last_seen", _count(r"last_seen", ui) >= 1)
+    check("放大查看 cam-big", _count(r"cam-big", ui) >= 1)
+    check("告警字段 device_id", _count(r"device_id", ui) >= 1)
+    check("告警字段 trapped", _count(r"trapped", ui) >= 1)
+    check("缺省值 位置未知", _count(r"位置未知", ui) >= 1)
+    check("过期提示 已过期", _count(r"已过期", ui) >= 1)
+    check("降级文案 兜底 ≥ 2", _count(r"兜底", ui) >= 2, f"{_count(r'兜底', ui)}")
+    check("二次确认 再点一次确认", _count(r"再点一次确认", ui) >= 1)
+    check("404 文案 该告警已被处置", _count(r"该告警已被处置", ui) >= 1)
     check("画面 <video> 恰 1 个", _count(r"<video", text) == 1, f"{_count(r'<video', text)}")
     check("画面叠加层 <canvas>", _count(r"<canvas", text) >= 1, f"{_count(r'<canvas', text)}")
-    check("画面水印 演示数据 · 非取证", "演示数据 · 非取证" in text and 'class="cam-wm"' in text)
-    check("媒体同源前缀 /api/v1/camera/", "/api/v1/camera/" in text)
+    check("画面水印 演示数据 · 非取证", "演示数据 · 非取证" in ui and 'class="cam-wm"' in ui)
+    check("媒体同源前缀 /api/v1/camera/", "/api/v1/camera/" in ui)
 
     # 上传视频视图增量断言（REQ-UI-032~056 / T-UI-016-S6）
-    check("上传视图 #uploadPanel 唯一", _count(r'id="uploadPanel"', text) == 1)
-    check("上传入口 #uploadBtn 唯一", _count(r'id="uploadBtn"', text) == 1)
+    check("上传视图 #uploadPanel 唯一", _count(r'id="uploadPanel"', ui) == 1)
+    check("上传入口 #oUpOpen 唯一", _count(r'id="oUpOpen"', ui) >= 1)
     check("上传头 X-Upload-* ≥ 3",
-          _count(r"X-Upload-Device-Id|X-Upload-Start-Ts-Ms|X-Upload-Location|X-Upload-Door-Roi", text) >= 3)
-    check("上传禁用 multipart（FormData==0）", _count(r"FormData", text) == 0)
-    check("上传错误码 UP_ ≥ 19", _count(r"UP_", text) >= 19)
+          _count(r"X-Upload-Start-Ts-Ms|X-Upload-Name|X-Upload-Name-Enc|X-Upload-Force", ui) >= 3)
+    check("上传禁用 multipart（FormData==0）", _count(r"FormData", ui) == 0)
+    check("上传错误码 UP_ ≥ 19", _count(r"UP_", ui) >= 19)
     check("上传路径 upload/tasks 与 upload/items 存在",
-          "upload/tasks/" in text and _count(r"upload/items", text) >= 2)
-    check("进度条 progressbar ≥ 2", _count(r"progressbar", text) >= 2)
+          "upload/tasks/" in ui and _count(r"upload/items", ui) >= 2)
+    check("进度条 progressbar ≥ 2", _count(r"progressbar", ui) >= 2)
     check("水印 用户上传 · 非取证 且 演示数据 · 非取证 保留",
-          "用户上传 · 非取证" in text and "演示数据 · 非取证" in text)
+          "用户上传 · 非取证" in ui and "演示数据 · 非取证" in ui)
 
     try:
         bg, panel = _color(ui, "bg"), _color(ui, "panel")

@@ -39,6 +39,14 @@ def _i(name: str, default: int) -> int:
         return default
 
 
+def _f(name: str, default: float) -> float:
+    """读浮点配置；写错（空串 / 拼错 / 带单位）时退回默认值，不让服务起不来。"""
+    try:
+        return float(_s(name, str(default)))
+    except ValueError:
+        return float(default)
+
+
 DB_MODE = _s("DB_MODE", "sqlite").lower() or "sqlite"        # rds | sqlite
 CACHE_MODE = _s("CACHE_MODE", "memory").lower() or "memory"   # redis | memory
 PORT = _i("PORT", 18080)
@@ -59,7 +67,8 @@ DEDUP_WINDOW_SEC = 30            # 同设备同紧急度 30s 内去重
 STATE_TTL_SEC = 60               # 最新状态缓存 60s
 
 DASHBOARD_DIR = BASE_DIR / "dashboard"
-DB_SQLITE_PATH = BASE_DIR / "elevator.db"
+# 可用环境变量 DB_SQLITE_PATH 覆盖（自检脚本据此指向临时库，避免测试设备号污染正式库）
+DB_SQLITE_PATH = Path(_s("DB_SQLITE_PATH", str(BASE_DIR / "elevator.db")))
 
 # 现场画面（摄像头视图）开关与源模式（camera.md 2.2 C-CAM-09）
 CAMERA_ENABLE = _s("CAMERA_ENABLE", "1")                      # "0"/"false" 视为关闭
@@ -94,3 +103,15 @@ UPLOAD_DWELL_SECONDS = float(_s("UPLOAD_DWELL_SECONDS", "8.0") or "8.0")
 UPLOAD_REPORT = _i("UPLOAD_REPORT", 1)                        # 0=只判不发
 UPLOAD_TRAP_DOOR = float(_s("UPLOAD_TRAP_DOOR", "0.60") or "0.60")  # 上传视频困人的「靠近门」阈值
 UPLOAD_TRAP_PERSONS = _i("UPLOAD_TRAP_PERSONS", 1)            # 上传视频困人的「人数」阈值
+
+# 贴门告警：door_approach ≥ 阈值并持续足够久 → 单独发一条「持续贴门」。
+# door_approach=1.0 表示人体框底边中点落在门区 x 范围内；它按
+#   approach = 1 - 水平距离 / (0.35 × 画幅宽)
+# 线性衰减，所以 0.80 ≈ 离门区外沿 7% 画幅（1088 px 宽约 76 px）。
+# 0.60 是「判困」的门槛（够得着就行，可以站在门口偏一点），
+# 0.80 才是「贴在门口」——两者故意分开，避免把判困条件当成贴门证据。
+DOOR_NEAR_THRESHOLD = _f("DOOR_NEAR_THRESHOLD", 0.80)
+DOOR_NEAR_PERSIST_SEC = _f("DOOR_NEAR_PERSIST_SEC", 3.0)
+# 上传件（离线、无 IMU）的倒地持续时长：视觉层已经用 3 s 窗口 / 1.5 s 形状证据确认过，
+# 状态机再等 3 s 会让"最后几秒才倒下"的短片（10 s 素材很常见）永远报不出来。
+UPLOAD_FALL_PERSIST_SEC = float(_s("UPLOAD_FALL_PERSIST_SEC", "1.5") or "1.5")

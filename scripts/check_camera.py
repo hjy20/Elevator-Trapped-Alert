@@ -447,6 +447,21 @@ def _page_text():
     return PAGE.read_text(encoding="utf-8")
 
 
+def _ui_bundle_text():
+    """看板已拆成 index.html + css/ + js/（c1f701e 之后）。
+
+    --ui 里与样式/资源相关的断言必须看整包，只看 index.html 会永远失败。
+    """
+    parts = [_page_text()]
+    for sub in ("css", "js"):
+        folder = BASE_DIR / "dashboard" / sub
+        if folder.is_dir():
+            for path in sorted(folder.iterdir()):
+                if path.suffix in (".css", ".js"):
+                    parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
 def _cam_segment(text):
     if text.count(CAM_BEGIN) != 1 or text.count(CAM_END) != 1:
         return None
@@ -479,9 +494,10 @@ def run_ui():
         ",".join(sorted(p.name for p in files)),
     )
     text = _page_text()
+    bundle = _ui_bundle_text()
     check(
-        "零外链（无 http(s)/link/img）",
-        not re.search(r"https?://|<link|<script[^>]*src|<img", text),
+        "零外链（无 http(s) 外网资源）",
+        not re.search(r"(?:src|href)\s*=\s*[\"']https?://", bundle),
     )
     check("<video> 恰 1 个", len(re.findall(r"<video\b", text)) == 1)
     check("<canvas> ≥1 个", len(re.findall(r"<canvas\b", text)) >= 1)
@@ -504,7 +520,7 @@ def run_ui():
     check("媒体前缀同源 /api/v1/camera/", "/api/v1/camera/video?source_id=" in seg)
     check(
         "16:9 + padding-top 兜底",
-        "aspect-ratio: 16 / 9" in text and "padding-top: 56.25%" in text,
+        "aspect-ratio: 16 / 9" in bundle and "padding-top: 56.25%" in bundle,
     )
     check("DPR 上限 2", "Math.min(window.devicePixelRatio || 1, 2)" in seg)
     check(

@@ -169,6 +169,36 @@ def delete_alerts(status: str = "all") -> int:
         conn.close()
 
 
+def delete_alert(alert_id: int) -> int:
+    """删除单条告警；不存在时返回 0（幂等）。"""
+    conn = _conn()
+    try:
+        cur = conn.cursor()
+        cur.execute("DELETE FROM alerts WHERE id=%s", (int(alert_id),))
+        affected = int(cur.rowcount or 0)
+        cur.close()
+        return affected
+    finally:
+        conn.close()
+
+
+def delete_alerts_by_ids(ids: List[int]) -> int:
+    """按 id 批量删除告警；空列表返回 0。"""
+    values = sorted({int(item) for item in (ids or [])})
+    if not values:
+        return 0
+    conn = _conn()
+    try:
+        cur = conn.cursor()
+        placeholders = ",".join("%s" for _ in values)
+        cur.execute(f"DELETE FROM alerts WHERE id IN ({placeholders})", tuple(values))
+        affected = int(cur.rowcount or 0)
+        cur.close()
+        return affected
+    finally:
+        conn.close()
+
+
 def has_active_alert(
     device_id: str, event_type: str, urgency: int, location: str
 ) -> bool:
@@ -210,7 +240,12 @@ def list_devices() -> List[Dict[str, Any]]:
     conn = _conn()
     try:
         cur = conn.cursor(dictionary=True)
-        cur.execute("SELECT * FROM devices ORDER BY last_seen DESC")
+        cur.execute(
+            """SELECT d.*,
+                      (SELECT COUNT(*) FROM alerts a WHERE a.device_id = d.device_id) AS alert_count
+               FROM devices d
+               ORDER BY d.last_seen DESC"""
+        )
         rows = cur.fetchall()
         cur.close()
     finally:
@@ -219,6 +254,7 @@ def list_devices() -> List[Dict[str, Any]]:
     for r in rows:
         item = dict(r)
         item["online"] = (now - int(item.get("last_seen") or 0)) < config.DEVICE_OFFLINE_MS
+        item["alert_count"] = int(item.get("alert_count") or 0)
         out.append(item)
     return out
 

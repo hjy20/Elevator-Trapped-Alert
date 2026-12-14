@@ -14,6 +14,7 @@
 （`REQ-RT-017`）；`cv2` / `model.*` 一律在采集线程内懒加载。
 """
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -23,7 +24,10 @@ from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 from common.schema import Decision, VisionOut
 
 from . import config
+from . import button as button_svc
 from . import door as door_svc
+from . import door_action as door_action_svc
+from . import hand_stuck as hand_stuck_svc
 from .counting import CountStabilizer
 
 log = logging.getLogger("elevator.realtime")
@@ -62,6 +66,27 @@ _HEARTBEAT_MS = 5000
 # trapped 必须连续为假满 10s 才重新武装边沿（防门区/人数抖动导致同一困人事件反复上报）
 _REARM_HOLD_MS = 10000
 _JPEG_QUALITY = 70
+
+# 画面黑屏：平均亮度低于阈值并持续 2s，且黑屏前 1.5s 内画面里还有人 → 告警。
+# 用「突然黑 + 前一秒有人」而不是单纯「黑」，避免夜间/关灯场景误报。
+BLACK_LUMA_MAX = 28.0
+BLACK_PERSIST_MS = 2000
+BLACK_PERSON_RECENT_MS = 1500
+# 扒门：腕部持续贴近门缝 1.5s；卡门沿用 STUCK_PERSIST_MS（2s 的三证持续）。
+PRY_PERSIST_MS = 1500
+# 紧急按钮：够不到持续 2s 才告警（避免抬手的瞬时姿态抖动）。
+BUTTON_PERSIST_MS = 2000
+BUTTON_AUTO_EVERY = 120      # 未人工标定时，每 120 帧尝试自动识别一次按钮面板
+
+# 贴门：`door_approach` 是「人体框底边中点离门区有多近」，1.0 = 人就站在门口。
+# 阈值 0.80 对应的实际距离：approach = 1 - 水平距离/(0.35×画幅)，
+# 所以 0.80 ≈ 离门区外沿 7% 画幅（1088 宽的画面约 76 px），再往外就衰减成"路过"。
+# 持续 3s 才算"贴在门口"：走过门口、开门瞬间都会短暂接近，不该报警。
+# 两个值都可以用环境变量覆盖（写进 .env 即可，不用改代码）。
+DOOR_NEAR_THRESHOLD = float(getattr(config, "DOOR_NEAR_THRESHOLD", 0.80) or 0.80)
+DOOR_NEAR_PERSIST_MS = int(
+    round(float(getattr(config, "DOOR_NEAR_PERSIST_SEC", 3.0) or 3.0) * 1000)
+)
 
 
 # ---------------------------------------------------------------- 数据结构
@@ -110,11 +135,23 @@ class LiveStatus:
     fall_prob: float = 0.0
     fall: bool = False
     stuck_at_door: bool = False
+    door_pry: bool = False
+    door_near: bool = False
+    hand_open: bool = False
+    door_forced_open: bool = False
     door_approach: float = 0.0
     door_roi: str = door_svc.SOURCE_UNIDENTIFIED
     door_box: Optional[list] = None
     door_conf: float = 0.0
     dwell_sec_live: float = 0.0
+    blackout: bool = False
+    blackout_sec: float = 0.0
+    luma: float = 0.0
+    button_box: Optional[list] = None
+    button_conf: float = 0.0
+    button_source: str = "none"
+    button_unreachable: bool = False
+    button_fall: bool = False
 
 
 @dataclass
@@ -243,7 +280,11 @@ def _door_state_path() -> Any:
 
 
 def load_saved_door() -> Optional[door_svc.DoorRoi]:
-    """读取看板点选后落盘的门区（data/raw/door_roi.json，已 gitignore）。"""
+    """读取看板点选后落盘的门区（data/raw/door_roi.json，已 gitignore）。
+
+    尺寸明显不像门的旧标定（例如一次误点留下的小方块）直接忽略，回退到自动候选；
+    否则一个几百分点的小框会让「靠近门」恒为 1.0，产生假「贴门 / 卡门」告警。
+    """
     import json
     from pathlib import Path
 
@@ -256,6 +297,9 @@ def load_saved_door() -> Optional[door_svc.DoorRoi]:
             "%s,%s,%s,%s,%s"
             % (data["x1"], data["y1"], data["x2"], data["y2"], data.get("seam_x", 0.5))
         )
+        if roi is not None and not door_svc.plausible(roi):
+            log.warning("realtime_door_saved_implausible: 已忽略过小的门区标定，请重新标定")
+            return None
         return roi
     except Exception:  # noqa: BLE001 - 配置损坏就当没标定
         return None
@@ -277,14 +321,37 @@ def save_door(roi: door_svc.DoorRoi) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
+def _latest_frame() -> Any:
+    """取采集线程最近一帧（用于标定吸附）；没有画面时返回 None。"""
+    _status, jpeg, _ts = _status_snapshot()
+    if not jpeg:
+        return None
+    try:
+        import cv2
+        import numpy as np
+
+        buffer = np.frombuffer(jpeg, dtype=np.uint8)
+        return cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def set_door_from_points(x1: float, y1: float, x2: float, y2: float) -> Optional[dict]:
-    """看板点选两个角点 → 归一化门区并落到运行中的采集线程。"""
+    """看板点选两个角点 → 吸附门框边缘 → 归一化门区并热更新。
+
+    吸附能把「大概框一下」修到真实门框/门缝上；尺寸明显不合理的框直接拒绝，
+    避免误点后「靠近门」恒为 1.0 触发假告警。
+    """
     left, right = sorted([float(x1), float(x2)])
     top, bottom = sorted([float(y1), float(y2)])
+    frame = _latest_frame()
+    refined = door_svc.refine_roi(frame, left, top, right, bottom)
+    if refined is not None:
+        left, top, right, bottom = refined
     roi = door_svc.parse_roi(
         "%.4f,%.4f,%.4f,%.4f,%.4f" % (left, top, right, bottom, (left + right) / 2.0)
     )
-    if roi is None:
+    if roi is None or not door_svc.plausible(roi):
         return None
     save_door(roi)
     worker = _WORKER
@@ -294,6 +361,79 @@ def set_door_from_points(x1: float, y1: float, x2: float, y2: float) -> Optional
         "door_roi": roi.source,
         "door_box": roi.as_public(),
         "confidence": 1.0,
+    }
+
+
+def reset_door() -> dict:
+    """清除人工门区标定并让采集线程立即重新自动识别。"""
+    from pathlib import Path
+
+    path = Path(_door_state_path())
+    try:
+        if path.is_file():
+            path.unlink()
+    except OSError:
+        log.warning("realtime_door_reset_unlink_failed")
+    worker = _WORKER
+    if worker is not None:
+        worker.reset_door()
+    return {"door_roi": door_svc.SOURCE_UNIDENTIFIED, "door_box": None, "confidence": 0.0}
+
+
+def _button_state_path() -> Any:
+    from pathlib import Path
+
+    return Path(config.BASE_DIR) / "data" / "raw" / "button_roi.json"
+
+
+def load_saved_button() -> Optional[button_svc.ButtonPanel]:
+    """读取看板点选后落盘的紧急按钮区（data/raw/button_roi.json）。"""
+    import json
+    from pathlib import Path
+
+    path = Path(_button_state_path())
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        x1, y1 = float(data["x1"]), float(data["y1"])
+        x2, y2 = float(data["x2"]), float(data["y2"])
+        if not (0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0):
+            return None
+        return button_svc.ButtonPanel(x1, y1, x2, y2, 1.0, "configured")
+    except Exception:  # noqa: BLE001 - 配置损坏就当没标定
+        return None
+
+
+def save_button(panel: button_svc.ButtonPanel) -> None:
+    import json
+
+    path = _button_state_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "x1": round(panel.x1, 4),
+        "y1": round(panel.y1, 4),
+        "x2": round(panel.x2, 4),
+        "y2": round(panel.y2, 4),
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def set_button_from_points(x1: float, y1: float, x2: float, y2: float) -> Optional[dict]:
+    """看板点选两个角点 → 归一化紧急按钮区并落到运行中的采集线程。"""
+    left, right = sorted([float(x1), float(x2)])
+    top, bottom = sorted([float(y1), float(y2)])
+    if not (0.0 <= left < right <= 1.0 and 0.0 <= top < bottom <= 1.0):
+        return None
+    panel = button_svc.ButtonPanel(left, top, right, bottom, 1.0, "configured")
+    save_button(panel)
+    worker = _WORKER
+    if worker is not None:
+        worker.apply_button(panel)
+    return {
+        "button_box": panel.as_public(),
+        "button_source": panel.source,
+        "confidence": panel.confidence,
     }
 
 
@@ -367,34 +507,73 @@ def _parse_door_roi(raw: str) -> Tuple[Tuple[float, float, float, float, float],
     return DEFAULT_DOOR_ROI, False
 
 
-def _fall_metrics(box: Any, kp: Any) -> Tuple[float, bool]:
-    """框+关键点判倒地（REQ-DF-002）：需下肢关键点可见 + 躯干角>65°，不再用"框宽>高"（防坐姿误报）。"""
-    import math
+_FALL_CFG_CACHE: Any = None
 
-    _x, _y, _bw, _bh = box
-    if _bh <= 0:
+
+def _fall_cfg() -> Any:
+    """视觉层倒地阈值（与 ``vision/configs/default.json`` 同一份，进程内缓存）。"""
+    global _FALL_CFG_CACHE
+    if _FALL_CFG_CACHE is None:
+        try:
+            from vision.config import load_config as _load_vision_config
+
+            _FALL_CFG_CACHE = _load_vision_config().fall
+        except Exception:  # noqa: BLE001 - 视觉配置缺失时退回内置默认值
+            from vision.config import FallConfig
+
+            _FALL_CFG_CACHE = FallConfig()
+    return _FALL_CFG_CACHE
+
+
+def settle_fall_config() -> None:
+    """测试用：清掉倒地阈值缓存（改过 vision 配置后需要重新读）。"""
+    global _FALL_CFG_CACHE
+    _FALL_CFG_CACHE = None
+
+
+def _fall_metrics(
+    box: Any,
+    kp: Any,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Tuple[float, bool]:
+    """框 + 关键点判倒地（REQ-DF-002）：三路证据任一成立即"疑似倒地"。
+
+    旧实现要求「膝/踝至少 2 个可见 + 躯干角 > 65°」，在电梯鱼眼俯视机位下
+    几乎判不出倒地：人躺下后躯干在画面里仍接近竖直（头在上、脚在下，只是被
+    透视压扁），而腿脚常被画面下沿裁掉，膝/踝永远不可信。
+
+    现在改用 ``vision.geometry.fall_features`` 的三路证据：
+
+    A. 躯干与竖直方向夹角 >= 60°（侧视/平视机位）；
+    B. 头部明显低于髋部；
+    C. 身体在画面里被压扁（框宽/高 >= 0.85 且 可见点竖向跨度/肩宽 <= 2.6）。
+
+    C 与距离无关，且不依赖膝/踝，专门覆盖俯视机位下人已经躺着的情况。
+    返回 ``(prob 0~1, 是否疑似倒地)``；持续性由调用方（采集线程）累计。
+    """
+    from vision.geometry import Person, fall_features
+
+    try:
+        _x, _y, bw, bh = (float(v) for v in box[:4])
+    except (TypeError, ValueError, IndexError):
         return 0.0, False
-
-    def _vis(i: int) -> bool:
-        return float(kp[i][2]) > 0.3
-
-    lower_visible = sum(1 for i in (13, 14, 15, 16) if _vis(i))
-
-    def _mid(a: int, b: int) -> Optional[Any]:
-        if _vis(a) and _vis(b):
-            return ((float(kp[a][0]) + float(kp[b][0])) / 2.0, (float(kp[a][1]) + float(kp[b][1])) / 2.0)
-        return None
-
-    sh, hip = _mid(5, 6), _mid(11, 12)
-    if not sh or not hip:
+    if bh <= 0 or bw <= 0:
         return 0.0, False
-    dx = hip[0] - sh[0]
-    dy = hip[1] - sh[1]
-    ang = abs(math.degrees(math.atan2(dx, dy))) if (dx or dy) else 0.0
-    if lower_visible < 2 or ang <= 65.0:
+    if kp is None:
         return 0.0, False
-    prob = _clamp((ang - 45.0) / 45.0) * _clamp(0.5 + 0.5 * (lower_visible / 4.0))
-    return prob, True
+    frame_size = None
+    if width and height and int(width) > 0 and int(height) > 0:
+        frame_size = (int(width), int(height))
+    try:
+        person = Person(
+            keypoints=kp,
+            bbox=[_x, _y, _x + bw, _y + bh],
+        )
+    except Exception:  # noqa: BLE001 - 关键点形状异常时"判不出来"，不制造告警
+        return 0.0, False
+    features = fall_features(person, _fall_cfg(), frame_size)
+    return float(features.prob), bool(features.suspect and features.evaluable)
 
 
 def _box_door_metrics(
@@ -416,6 +595,153 @@ def _box_door_metrics(
     cross = left > 0 and right > 0 and left >= 0.15 * bw and right >= 0.15 * bw
     stuck_raw = overlap >= 0.35 and cross and cover >= 0.50
     return door_approach, stuck_raw
+
+
+def _blackout_hit(ts: int, black_since: int, last_person_ts: int) -> bool:
+    """持续黑屏且黑屏前刚刚还有人的判定（纯函数，便于单测）。"""
+    if not black_since:
+        return False
+    if int(ts) - int(black_since) < BLACK_PERSIST_MS:
+        return False
+    if not last_person_ts:
+        return False
+    return (int(black_since) - int(last_person_ts)) <= BLACK_PERSON_RECENT_MS
+
+
+def _rect_distance(px: float, py: float, box: Tuple[float, float, float, float]) -> float:
+    x1, y1, x2, y2 = box
+    dx = max(x1 - px, 0.0, px - x2)
+    dy = max(y1 - py, 0.0, py - y2)
+    return math.hypot(dx, dy)
+
+
+def _person_can_reach_button(
+    box: Any,
+    kp: Any,
+    panel: Any,
+    width: int,
+    height: int,
+    fallen: bool,
+) -> Tuple[bool, float]:
+    """返回 (当前能否触及紧急按钮, 距离像素)。
+
+    站姿：按钮底边不能高于「肩部 - 0.45×身高」的可达高度（成年人肩到指尖约
+    0.40~0.45 倍身高）；不按水平距离判，避免把车另一侧的人误判成够不到——他们
+    可以走过去。
+    倒姿：**必须真的够到按钮框**才算够得到 —— 人已经躺在地上，只有手落进按钮
+    区域才可能按下；手离按钮框还有一段距离就是"倒地后够不到按钮"。旧规则用
+    「最近手腕到按钮框 ≤ 0.55×框对角线」太宽松：躺地的人框会变宽，几乎总判够得到。
+    """
+    bx1, by1 = panel.x1 * width, panel.y1 * height
+    bx2, by2 = panel.x2 * width, panel.y2 * height
+    box_px = (bx1, by1, bx2, by2)
+    # 按钮框外扩 2% 画幅：手指点在按钮边缘算按到。
+    mx, my = 0.02 * width, 0.02 * height
+    wrists = []
+    if kp is not None:
+        for index in (7, 8):
+            try:
+                point = kp[index]
+                if float(point[2]) >= 0.3:
+                    wrists.append((float(point[0]), float(point[1])))
+            except (TypeError, ValueError, IndexError):
+                continue
+    for wx, wy in wrists:
+        if bx1 - mx <= wx <= bx2 + mx and by1 - my <= wy <= by2 + my:
+            return True, 0.0
+    x, y, bw, bh = [float(v) for v in box[:4]]
+    if fallen:
+        # 倒在地上的姿态：够不到就是够不到，不再给"身体尺寸"折扣。
+        if not wrists:
+            distance = _rect_distance(x + bw / 2.0, y + bh / 2.0, box_px)
+        else:
+            distance = min(_rect_distance(wx, wy, box_px) for wx, wy in wrists)
+        return False, distance
+    shoulder_y = None
+    if kp is not None:
+        try:
+            if float(kp[5][2]) >= 0.3 and float(kp[6][2]) >= 0.3:
+                shoulder_y = (float(kp[5][1]) + float(kp[6][1])) / 2.0
+        except (TypeError, ValueError, IndexError):
+            shoulder_y = None
+    if shoulder_y is None:
+        shoulder_y = y + 0.22 * bh
+    max_reach_y = shoulder_y - 0.45 * bh
+    gap = max(0.0, max_reach_y - by2)
+    return gap <= 0.0, gap
+
+
+def _wrist_door_pry(
+    kp: Any, width: int, height: int, roi: Tuple[float, float, float, float, float]
+) -> bool:
+    """腕部是否持续贴近门缝（扒门/推门的几何证据）。
+
+    只看「手腕落进门框 ROI 且距门缝 <= 0.28 个门宽」；持续性由调用方累计
+    ``PRY_PERSIST_MS``。刻意不要求双手：单手抓住/推门同样是扒门动作。
+    """
+    if kp is None:
+        return False
+    nx1, ny1, nx2, ny2, ncx = roi
+    rx1, ry1, rx2, ry2 = nx1 * width, ny1 * height, nx2 * width, ny2 * height
+    door_w = rx2 - rx1
+    if door_w <= 1.0:
+        return False
+    seam_x = ncx * width
+    near = max(6.0, 0.28 * door_w)
+    for index in (7, 8):  # 左右腕
+        try:
+            point = kp[index]
+            if float(point[2]) < 0.3:
+                continue
+            wx, wy = float(point[0]), float(point[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if rx1 <= wx <= rx2 and ry1 <= wy <= ry2 and abs(wx - seam_x) <= near:
+            return True
+    return False
+
+
+def _wrist_reach_up(kp: Any, box: Any, rise_ratio: float = 0.05) -> bool:
+    """任意手腕是否抬到「肩线以上」——正在向上伸手（可能去够按钮）。
+
+    这是按钮区**未识别**时的兜底证据：够按钮一定是把手举到肩膀以上。
+    判不出来的时候（肩/腕不可信）返回 False —— 不确定就不下结论。
+    """
+    if kp is None:
+        return False
+    try:
+        x, y, bw, bh = (float(v) for v in box[:4])
+    except (TypeError, ValueError, IndexError):
+        return False
+    if bh <= 0:
+        return False
+    shoulder_y = None
+    try:
+        if float(kp[5][2]) >= 0.3 and float(kp[6][2]) >= 0.3:
+            shoulder_y = (float(kp[5][1]) + float(kp[6][1])) / 2.0
+    except (TypeError, ValueError, IndexError):
+        shoulder_y = None
+    if shoulder_y is None:
+        shoulder_y = y + 0.22 * bh
+    limit = shoulder_y - rise_ratio * bh
+    for index in (9, 10):
+        try:
+            point = kp[index]
+            if float(point[2]) >= 0.3 and float(point[1]) <= limit:
+                return True
+        except (TypeError, ValueError, IndexError):
+            continue
+    return False
+
+
+def _fallen_without_reach(kp: Any, box: Any, fallen: bool) -> bool:
+    """倒地且手没有举到肩线以上 → 按不到墙面按钮（按钮区未识别时的推断）。
+
+    只对"已经倒地"的人生效：站着的人手放下是正常姿态，不能据此报"够不到"。
+    """
+    if not fallen:
+        return False
+    return not _wrist_reach_up(kp, box)
 
 
 class _PoseDetector:
@@ -556,12 +882,29 @@ class _Worker(threading.Thread):
         self._prev_ts = 0
         self._feature_mode = FEATURE_MODE_L0
         self._pose = None
+        self._last_dets: Any = None
         self._count_window: deque = deque(maxlen=7)
         self._count_stab = CountStabilizer()
         self._door = door_svc.UNIDENTIFIED
+        self._door_consensus = door_svc.DoorConsensus(window=16, min_hits=3)
+        self._door_retry = False
         self._door_checked = 0
+        self._button: Optional[button_svc.ButtonPanel] = None
+        self._button_manual = False
+        self._button_unreach_since = 0
+        self._button_distance = 0.0
         self._fall_since = 0
         self._stuck_since = 0
+        self._pry_since = 0
+        self._black_since = 0
+        self._hand_stuck = hand_stuck_svc.HandStuckTracker(
+            hand_stuck_svc.HAND_STUCK_PERSIST_SEC
+        )
+        self._door_near_since = 0
+        self._door_near_peak = 0.0
+        self._door_action = door_action_svc.DoorActionTracker()
+        self._last_person_ts = 0
+        self._last_person_count = 0
         self._occupied_since = 0
 
     # ---- 对外读取
@@ -577,9 +920,58 @@ class _Worker(threading.Thread):
         """看板点选标定后热更新门区（无需重启采集线程）。"""
         with self._lock:
             self._door = roi
+            self._door_consensus.reset()
+            self._door_retry = False
+            self._hand_stuck.reset()
+            self._door_action.reset()
+            self._door_near_since = 0
+            self._door_near_peak = 0.0
             self.status.door_roi = roi.source
             self.status.door_box = roi.as_public()
-            self.status.door_conf = 1.0
+            self.status.door_conf = float(roi.confidence)
+
+    def reset_door(self) -> None:
+        """清除门区并请求下一帧立即重新自动识别。"""
+        with self._lock:
+            self._door = door_svc.UNIDENTIFIED
+            self._door_consensus.reset()
+            self._door_retry = True
+            self._hand_stuck.reset()
+            self._door_action.reset()
+            self._door_near_since = 0
+            self._door_near_peak = 0.0
+            self.status.door_roi = door_svc.SOURCE_UNIDENTIFIED
+            self.status.door_box = None
+            self.status.door_conf = 0.0
+
+    def _accept_door_candidate(self, candidate: Optional[door_svc.DoorRoi]) -> bool:
+        """单帧高置信直接采纳，否则走多帧共识。"""
+        if candidate is None:
+            return False
+        accepted = None
+        if candidate.confidence >= 0.93:
+            accepted = candidate
+        else:
+            accepted = self._door_consensus.add(candidate)
+        if accepted is None:
+            return False
+        with self._lock:
+            self._door = accepted
+            self._door_consensus.reset()
+            self.status.door_roi = accepted.source
+            self.status.door_box = accepted.as_public()
+            self.status.door_conf = float(accepted.confidence)
+        log.info("realtime_door_auto conf=%.2f", accepted.confidence)
+        return True
+
+    def apply_button(self, panel: button_svc.ButtonPanel) -> None:
+        """看板点选标定后热更新紧急按钮区。"""
+        with self._lock:
+            self._button = panel
+            self._button_manual = True
+            self.status.button_box = panel.as_public()
+            self.status.button_conf = float(panel.confidence)
+            self.status.button_source = panel.source
 
     def _door_pixel_roi(self, width: int, height: int) -> Tuple[int, int, int, int]:
         if self._door.identified:
@@ -602,11 +994,28 @@ class _Worker(threading.Thread):
         self._set_state(STATE_FAILED, code)
         log.warning("realtime_failed reason=%s", code)
 
-    def _publish(self, image: Any, ts: int) -> None:
+    def _publish(self, image: Any, ts: int, fall_prob: float = 0.0, alert: bool = False) -> None:
         try:
             import cv2
 
-            ok, buf = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), _JPEG_QUALITY])
+            drawn = image
+            dets = self._last_dets
+            if dets:
+                try:
+                    from .overlay import draw_detections
+
+                    drawn = draw_detections(
+                        image,
+                        dets[0],
+                        dets[1],
+                        fall_prob=float(fall_prob),
+                        alert=bool(alert),
+                        fall_probs=getattr(self, "_last_probs", None),
+                        count=len(dets[0]),
+                    )
+                except Exception:  # noqa: BLE001 - 叠加失败退回原图
+                    drawn = image
+            ok, buf = cv2.imencode(".jpg", drawn, [int(cv2.IMWRITE_JPEG_QUALITY), _JPEG_QUALITY])
             if ok:
                 with self._lock:
                     self._jpeg = bytes(buf)
@@ -619,6 +1028,35 @@ class _Worker(threading.Thread):
             self.emit(decision)
         except Exception as exc:  # noqa: BLE001 - 上报失败不拖垮采集
             log.warning("realtime_report_failed err=%s", type(exc).__name__)
+
+    def _emit_anomaly(
+        self,
+        ts: int,
+        event_type: str,
+        urgency: int,
+        confidence: float,
+        reasons: list,
+        people_count: int,
+        trapped: bool = False,
+    ) -> None:
+        """画面黑屏 / 卡门 / 扒门的边沿告警。
+
+        契约只允许 normal/estop/trapped/pry/faint：黑屏与卡门用 trapped + reason
+        里的 ``blackout=true`` / ``door_stuck=true`` 区分，前端据此显示具体标签。
+        """
+        self._call_emit(
+            Decision(
+                ts=int(ts),
+                device_id=self.cfg.device_id,
+                trapped=bool(trapped),
+                urgency=int(urgency),
+                location=self.cfg.location,
+                people_count=int(people_count),
+                event_type=event_type,
+                confidence=float(confidence),
+                reason=list(reasons),
+            )
+        )
 
     # ---- 打开设备
     def _open(self, cv2: Any) -> Optional[Any]:
@@ -698,7 +1136,12 @@ class _Worker(threading.Thread):
         return feat.last_count, door, crowd
 
     # ---- L1 特征（YOLO-pose 检测 + 关键点 · 人数/倒地/卡门）
-    def _pose_features(self, cv2: Any, image: Any, ts: int, width: int, height: int) -> Tuple[int, float, float, float, bool, bool, bool]:
+    def _pose_features(
+        self, cv2: Any, image: Any, ts: int, width: int, height: int
+    ) -> Tuple[
+        int, float, float, float, bool, bool, bool, bool, bool, bool,
+        door_action_svc.DoorActionState,
+    ]:
         h, w = image.shape[:2]
         boxes, kpts = self._pose.detect(image)
         # 人数：先去噪（面积太小/贴边残框），再取最近 7 帧中位数，压住单帧漏检
@@ -709,6 +1152,8 @@ class _Worker(threading.Thread):
             if float(box[2]) * float(box[3]) >= min_area
         ]
         raw = min(8, len(valid))
+        self._last_dets = ([box for box, _kp in valid], [kp for _box, kp in valid])
+        self._last_probs: list = []
         self._count_window.append(raw)
         ordered = sorted(self._count_window)
         # 近期中位数先去抖，再交给锁存器：确定后 5 s 内不因漏检掉人数
@@ -721,30 +1166,117 @@ class _Worker(threading.Thread):
         fall_raw = False
         door = 0.0
         stuck_raw = False
+        pry_raw = False
+        fallen_flags = []
         for box, kp in valid:
+            person_prob = 0.0
+            person_fallen = False
             if kp is not None:
-                fp, fraw = _fall_metrics(box, kp)
+                fp, fraw = _fall_metrics(box, kp, width, height)
+                person_prob = float(fp)
+                person_fallen = bool(fraw or fp >= 0.5)
                 if fp > fall_prob:
                     fall_prob = fp
                 fall_raw = fall_raw or fraw
+            fallen_flags.append(person_fallen)
+            self._last_probs.append(person_prob)
             da = door_svc.approach(box, self._door, width, height)
             if da > door:
                 door = da
             if self._door.identified:
-                _da2, sraw = _box_door_metrics(box, width, height, self._door.as_tuple())
+                door_tuple = self._door.as_tuple()
+                _da2, sraw = _box_door_metrics(box, width, height, door_tuple)
                 stuck_raw = stuck_raw or sraw
+                # 身体也要在门区附近，避免门区误识别时“手碰巧经过”就判扒门
+                if da >= 0.30 and _wrist_door_pry(kp, width, height, door_tuple):
+                    pry_raw = True
         if fall_raw:
             if not self._fall_since:
                 self._fall_since = ts
         else:
             self._fall_since = 0
         fall_bool = bool(self._fall_since and ts - self._fall_since >= FALL_PERSIST_MS)
+
+        # 紧急按钮可达性：任意一人够得到就算“有人能按”，避免多人场景误报。
+        button_unreach_raw = False
+        self._button_distance = 0.0
+        if self._button is not None and valid:
+            distances = []
+            any_reach = False
+            for index, (box, kp) in enumerate(valid):
+                fallen = fallen_flags[index] if index < len(fallen_flags) else False
+                reach, distance = _person_can_reach_button(
+                    box, kp, self._button, width, height, bool(fallen)
+                )
+                distances.append(distance)
+                if reach:
+                    any_reach = True
+            self._button_distance = min(distances) if distances else 0.0
+            button_unreach_raw = not any_reach
+        elif valid:
+            # 按钮区未标定/未识别时的兜底推断：有人已经倒地、而且手没举到肩线以上，
+            # 那就按不到墙上的按钮。证据强度弱一档，但比"完全不给结论"更有用；
+            # 站着的人手放下是正常姿态，这里不参与判定（不会造成误报）。
+            button_unreach_raw = any(
+                _fallen_without_reach(kp, box, bool(fallen_flags[i]))
+                for i, (box, kp) in enumerate(valid)
+                if i < len(fallen_flags)
+            )
+        if button_unreach_raw:
+            if not self._button_unreach_since:
+                self._button_unreach_since = ts
+        else:
+            self._button_unreach_since = 0
+        button_unreach_bool = bool(
+            self._button_unreach_since
+            and ts - self._button_unreach_since >= BUTTON_PERSIST_MS
+        )
+
         if stuck_raw:
             if not self._stuck_since:
                 self._stuck_since = ts
         else:
             self._stuck_since = 0
         stuck_bool = bool(self._stuck_since and ts - self._stuck_since >= STUCK_PERSIST_MS)
+        if pry_raw:
+            if not self._pry_since:
+                self._pry_since = ts
+        else:
+            self._pry_since = 0
+        pry_bool = bool(self._pry_since and ts - self._pry_since >= PRY_PERSIST_MS)
+
+        # 手卡门：手腕持续卡在门缝带里。门区必须是人工标定/随视频上传的，
+        # 自动识别的门区不采信 —— 否则「随便一条竖边」都会被当成门缝。
+        hand_hit = None
+        if hand_stuck_svc.door_trusted_for_hand_stuck(self._door):
+            for _box, kp in valid:
+                if kp is None:
+                    continue
+                hit = hand_stuck_svc.hand_in_seam(kp, self._door, width, height)
+                if hit is not None and (hand_hit is None or hit.dx_ratio < hand_hit.dx_ratio):
+                    hand_hit = hit
+        hand_stuck_bool = self._hand_stuck.push(ts, hand_hit)
+
+        # 贴门 + 扒门动作：逐人送进门区接近度与手腕坐标，只有同一个人
+        # 两项证据同时成立，action.forced 才为真。
+        action_people = []
+        for person_index, (box, kp) in enumerate(valid):
+            approach = door_svc.approach(box, self._door, width, height)
+            wrist_samples = []
+            if kp is not None:
+                for wrist in (9, 10):
+                    try:
+                        if float(kp[wrist][2]) >= 0.30:
+                            wrist_samples.append(
+                                (wrist, float(kp[wrist][0]), float(kp[wrist][1]))
+                            )
+                    except (TypeError, ValueError, IndexError):
+                        continue
+            action_people.append((person_index, approach, wrist_samples))
+        action = self._door_action.push(
+            ts, action_people, self._door, width, height
+        )
+
         kpts_ok = False
         for _box, kp in valid:
             if kp is None:
@@ -753,7 +1285,9 @@ class _Worker(threading.Thread):
             if vis >= 6:
                 kpts_ok = True
                 break
-        return count, float(door), float(crowd), float(fall_prob), fall_bool, stuck_bool, kpts_ok
+        return (count, float(door), float(crowd), float(fall_prob), fall_bool,
+                stuck_bool, kpts_ok, pry_bool, button_unreach_bool, hand_stuck_bool,
+                action)
 
     # ---- 主循环
     def run(self) -> None:
@@ -800,6 +1334,13 @@ class _Worker(threading.Thread):
             background = None
         feat = _FeatState()
         edge = EdgeDetector(_REARM_HOLD_MS)
+        stuck_edge = EdgeDetector(3000)
+        pry_edge = EdgeDetector(3000)
+        black_edge = EdgeDetector(3000)
+        hand_stuck_edge = EdgeDetector(3000)
+        button_fall_edge = EdgeDetector(3000)
+        button_trap_edge = EdgeDetector(3000)
+        button_plain_edge = EdgeDetector(3000)
         model_path = _pose_model_path()
         if model_path is not None:
             try:
@@ -815,10 +1356,16 @@ class _Worker(threading.Thread):
         if configured is None:
             configured = load_saved_door()
         self._door = configured or door_svc.UNIDENTIFIED
+        self._button = load_saved_button()
+        self._button_manual = self._button is not None
         with self._lock:
             self.status.feature_mode = self._feature_mode
             self.status.door_roi = self._door.source
             self.status.door_conf = float(self._door.confidence)
+            if self._button is not None:
+                self.status.button_box = self._button.as_public()
+                self.status.button_conf = float(self._button.confidence)
+                self.status.button_source = self._button.source
         interval = 1.0 / float(self.cfg.target_fps)
         roi = (0, int(0.66 * 480), 640, 480)
         first_frame = True
@@ -850,10 +1397,8 @@ class _Worker(threading.Thread):
                     except Exception:  # noqa: BLE001
                         height, width = 480, 640
                     if not self._door.identified:
-                        candidate = door_svc.detect_candidate(image)
-                        if candidate is not None:
-                            self._door = candidate
-                            log.info("realtime_door_auto conf=%.2f", candidate.confidence)
+                        if self._accept_door_candidate(door_svc.detect_candidate(image)):
+                            roi = self._door_pixel_roi(int(width), int(height))
                         else:
                             log.info("realtime_door_unidentified: 请在看板上点选门区")
                     roi = self._door_pixel_roi(int(width), int(height))
@@ -863,24 +1408,76 @@ class _Worker(threading.Thread):
                         height, width = image.shape[:2]
                     except Exception:  # noqa: BLE001
                         pass
-                    # 未识别时每 120 帧再试一次（人走动/门开关后场景可能变化）
-                    if not self._door.identified and int(self.status.frame_seq) % 120 == 0:
-                        candidate = door_svc.detect_candidate(image)
-                        if candidate is not None:
-                            self._door = candidate
+                    # 未识别时每 120 帧再试一次（人走动/门开关后场景可能变化）；
+                    # 「重新识别」会置 _door_retry，让下一帧立即重试。
+                    retry_due = self._door_retry or int(self.status.frame_seq) % 120 == 0
+                    if not self._door.identified and retry_due:
+                        self._door_retry = False
+                        if self._accept_door_candidate(door_svc.detect_candidate(image)):
                             roi = self._door_pixel_roi(int(width), int(height))
-                            log.info("realtime_door_auto conf=%.2f", candidate.confidence)
+
+                # 紧急按钮面板：未人工标定时，每 120 帧尝试自动识别一次。
+                if (
+                    self._door.identified
+                    and not self._button_manual
+                    and int(self.status.frame_seq) % BUTTON_AUTO_EVERY == 0
+                ):
+                    panel = button_svc.detect_panel(image, self._door)
+                    # 自动识别只当"高置信兜底"：低置信面板常落在人身上/地面上，
+                    # 一旦拿它判"够得到"会把真正的"够不到按钮"压掉。
+                    if panel is not None and float(panel.confidence) >= 0.70:
+                        self._button = panel
+                        with self._lock:
+                            self.status.button_box = panel.as_public()
+                            self.status.button_conf = float(panel.confidence)
+                            self.status.button_source = panel.source
+                        log.info("realtime_button_auto conf=%.2f", panel.confidence)
 
                 ts = _now_ms()
                 if self._pose is not None:
-                    count, door, crowd, fall_prob, fall_bool, stuck_bool, kpts_ok = self._pose_features(
+                    (count, door, crowd, fall_prob, fall_bool, stuck_bool, kpts_ok,
+                     pry_bool, button_unreach_bool, hand_stuck_bool,
+                     door_action) = self._pose_features(
                         cv2, image, ts=ts, width=int(width), height=int(height)
                     )
                 else:
                     c_l0, door, crowd = self._features(
                         cv2, image, background, feat, roi, int(width), int(height)
                     )
-                    count, fall_prob, fall_bool, stuck_bool, kpts_ok = int(c_l0), 0.0, False, False, False
+                    count, fall_prob, fall_bool, stuck_bool, kpts_ok, pry_bool = (
+                        int(c_l0), 0.0, False, False, False, False
+                    )
+                    button_unreach_bool = False
+                    hand_stuck_bool = False
+                    door_action = door_action_svc.DoorActionState()
+                    self._button_unreach_since = 0
+
+                # 新告警必须同时满足：持续贴门 + 同一人有手从门缝向外拉开的动作。
+                # 只贴门（door_near）或只碰门（hand_open）都不会触发这条告警。
+                door_near_bool = bool(door_action.near)
+                door_forced_bool = bool(door_action.forced)
+                self._door_near_since = (
+                    ts - int(door_action.near_seconds * 1000)
+                    if door_near_bool else 0
+                )
+                self._door_near_peak = float(door_action.approach)
+
+                # 画面黑屏：平均亮度低 + 持续 2s + 黑屏前 1.5s 内有人。
+                try:
+                    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+                    luma = float(cv2.mean(gray)[0])
+                except Exception:  # noqa: BLE001
+                    luma = 255.0
+                if int(count) > 0:
+                    self._last_person_ts = ts
+                    self._last_person_count = int(count)
+                if luma <= BLACK_LUMA_MAX:
+                    if not self._black_since:
+                        self._black_since = ts
+                else:
+                    self._black_since = 0
+                blackout_sec = (ts - self._black_since) / 1000.0 if self._black_since else 0.0
+                blackout_bool = _blackout_hit(ts, self._black_since, self._last_person_ts)
                 vision = VisionOut(
                     ts=ts,
                     person_count=int(count),
@@ -904,6 +1501,137 @@ class _Worker(threading.Thread):
                 if decision.urgency > 2:
                     decision = replace(decision, urgency=2, event_type="trapped")
 
+                # 三类“画面/门区异常”单独成告警；契约事件类型不变，具体标签写在 reason。
+                fire_black = black_edge.update(blackout_bool, ts)
+                fire_stuck = stuck_edge.update(bool(stuck_bool), ts)
+                # 旧「手腕贴门缝」只作辅助证据，不再独立发扒门告警；
+                # 只有持续贴门 + 同一人手从门缝向外拉开才触发。
+                fire_pry = pry_edge.update(bool(door_forced_bool), ts)
+                fire_hand_stuck = hand_stuck_edge.update(bool(hand_stuck_bool), ts)
+                if fire_black:
+                    recent = max(0.0, (self._black_since - self._last_person_ts) / 1000.0)
+                    self._emit_anomaly(
+                        ts,
+                        "trapped",
+                        2,
+                        0.60,
+                        [
+                            "blackout=true",
+                            "画面持续黑屏 %.1fs（平均亮度 %.0f）" % (blackout_sec, luma),
+                            "黑屏前 %.1fs 内仍有人员（%d 人）" % (recent, self._last_person_count),
+                            "vision_only=true",
+                        ],
+                        self._last_person_count,
+                    )
+                elif fire_hand_stuck:
+                    hit = self._hand_stuck.last_hit
+                    self._emit_anomaly(
+                        ts,
+                        "trapped",
+                        2,
+                        0.62,
+                        [
+                            "hand_stuck=true",
+                            "手/腕持续卡在门缝 %.1fs（距门缝 %.1f%% 门宽，初判腕部 %s）"
+                            % (
+                                self._hand_stuck.persist_ms / 1000.0,
+                                (hit.dx_ratio * 100.0) if hit is not None else 0.0,
+                                "左腕" if (hit is not None and hit.wrist == 9) else "右腕",
+                            ),
+                            "door_source=" + (self._door.source or "unknown"),
+                        ],
+                        int(count),
+                    )
+                elif fire_pry:
+                    action_event = door_action.event
+                    self._emit_anomaly(
+                        ts,
+                        "pry",
+                        2,
+                        0.68,
+                        [
+                            "door_forced_open=true",
+                            "door_approach=%.2f >= %.2f"
+                            % (float(door_action.approach), DOOR_NEAR_THRESHOLD),
+                            "hand_open_motion=true",
+                            "手从门缝向外拉开 %.0fpx（持续贴门 %.1fs）"
+                            % (
+                                action_event.pull_px if action_event else 0.0,
+                                float(door_action.near_seconds),
+                            ),
+                            "door_source=" + (self._door.source or "unknown"),
+                        ],
+                        int(count),
+                    )
+                elif fire_stuck:
+                    self._emit_anomaly(
+                        ts,
+                        "trapped",
+                        2,
+                        0.55,
+                        [
+                            "door_stuck=true",
+                            "人体框持续压在门区 %.1fs（卡门三证）" % ((ts - self._stuck_since) / 1000.0),
+                            "door_approach=%.2f" % float(door),
+                        ],
+                        int(count),
+                    )
+
+                # 紧急按钮可达性：倒地够不到 → 紧急；被困够不到 → 告警。
+                button_fall = bool(button_unreach_bool and fall_bool)
+                button_trap = bool(button_unreach_bool and decision.trapped and not fall_bool)
+                button_plain = bool(button_unreach_bool and not fall_bool and not decision.trapped)
+                fire_btn_fall = button_fall_edge.update(button_fall, ts)
+                fire_btn_trap = button_trap_edge.update(button_trap, ts)
+                fire_btn_plain = button_plain_edge.update(button_plain, ts)
+                hold_sec = (ts - self._button_unreach_since) / 1000.0 if self._button_unreach_since else 0.0
+                if fire_btn_fall:
+                    fall_reason = [
+                        "button_unreachable=true",
+                        "fall=true",
+                        "倒地后无法触及紧急按钮（持续 %.1fs，最近距离 %.0fpx）" % (hold_sec, self._button_distance),
+                        "button_source=" + (self._button.source if self._button else "none"),
+                    ]
+                    if self._button is None:
+                        # 按钮区没标定：这条结论是"倒地 + 手没举过肩线"推断出来的
+                        fall_reason.append("button_infer=hand_below_shoulder")
+                    self._emit_anomaly(
+                        ts,
+                        "faint",
+                        3,
+                        0.65,
+                        fall_reason,
+                        int(count),
+                    )
+                elif fire_btn_trap:
+                    self._emit_anomaly(
+                        ts,
+                        "trapped",
+                        2,
+                        0.55,
+                        [
+                            "button_unreachable=true",
+                            "fall=false",
+                            "被困且无法触及紧急按钮（持续 %.1fs，最近距离 %.0fpx）" % (hold_sec, self._button_distance),
+                            "button_source=" + (self._button.source if self._button else "none"),
+                        ],
+                        int(count),
+                    )
+                elif fire_btn_plain:
+                    self._emit_anomaly(
+                        ts,
+                        "trapped",
+                        2,
+                        0.50,
+                        [
+                            "button_unreachable=true",
+                            "fall=false",
+                            "当前人员够不到紧急按钮（按钮底边高于可达高度，持续 %.1fs）" % hold_sec,
+                            "button_source=" + (self._button.source if self._button else "none"),
+                        ],
+                        int(count),
+                    )
+
                 if edge.update(bool(decision.trapped), int(decision.ts)):
                     self._call_emit(decision)
                 if decision.trapped and not decision.reason:
@@ -926,7 +1654,19 @@ class _Worker(threading.Thread):
                         )
                     )
 
-                self._publish(image, ts)
+                self._publish(
+                    image,
+                    ts,
+                    fall_prob=float(fall_prob),
+                    alert=bool(
+                        decision.trapped
+                        or fall_bool
+                        or blackout_bool
+                        or stuck_bool
+                        or hand_stuck_bool
+                        or door_forced_bool
+                    ),
+                )
                 if self._prev_ts:
                     inst = 1000.0 / max(1, ts - self._prev_ts)
                     fps = inst if not fps else (0.8 * fps + 0.2 * inst)
@@ -946,6 +1686,24 @@ class _Worker(threading.Thread):
                     self.status.fall_prob = float(fall_prob)
                     self.status.fall = bool(fall_bool)
                     self.status.stuck_at_door = bool(stuck_bool)
+                    self.status.door_pry = bool(pry_bool)
+                    self.status.door_near = bool(door_near_bool)
+                    self.status.hand_open = bool(door_action.hand_open)
+                    self.status.door_forced_open = bool(door_forced_bool)
+                    self.status.blackout = bool(blackout_bool)
+                    self.status.blackout_sec = round(float(blackout_sec), 1)
+                    self.status.luma = round(float(luma), 1)
+                    self.status.button_box = (
+                        self._button.as_public() if self._button is not None else None
+                    )
+                    self.status.button_conf = (
+                        round(float(self._button.confidence), 2) if self._button is not None else 0.0
+                    )
+                    self.status.button_source = (
+                        self._button.source if self._button is not None else "none"
+                    )
+                    self.status.button_unreachable = bool(button_unreach_bool)
+                    self.status.button_fall = bool(button_fall)
                     self.status.door_approach = round(float(door), 3)
                     self.status.door_roi = self._door.source
                     self.status.door_box = self._door.as_public()
@@ -1079,14 +1837,21 @@ def live_payload() -> Dict[str, Any]:
     )
     # 诊断片段（只进 note，不进 Decision.reason）：现场排障时一眼看到倒地/夹门两个线索
     note += (
-        " fall=%d fall_prob=%.2f stuck_at_door=%d door_approach=%.2f door_roi=%s"
-        " trap_door=%.2f trap_persons=%d dwell_live=%.1f"
+        " fall=%d fall_prob=%.2f stuck_at_door=%d door_pry=%d door_approach=%.2f door_roi=%s"
+        " door_near=%d hand_open=%d door_forced_open=%d"
+        " blackout=%d luma=%.0f trap_door=%.2f trap_persons=%d dwell_live=%.1f"
     ) % (
         1 if status.fall else 0,
         float(status.fall_prob),
         1 if status.stuck_at_door else 0,
+        1 if status.door_pry else 0,
         float(status.door_approach),
         status.door_roi,
+        1 if status.door_near else 0,
+        1 if status.hand_open else 0,
+        1 if status.door_forced_open else 0,
+        1 if status.blackout else 0,
+        float(status.luma),
         _trap_door_threshold(),
         _trap_min_persons(),
         float(status.dwell_sec_live),
@@ -1121,11 +1886,23 @@ def live_payload() -> Dict[str, Any]:
         "fall_prob": round(float(status.fall_prob), 2),
         "fall": bool(status.fall),
         "stuck_at_door": bool(status.stuck_at_door),
+        "door_pry": bool(status.door_pry),
+        "door_near": bool(status.door_near),
+        "hand_open": bool(status.hand_open),
+        "door_forced_open": bool(status.door_forced_open),
         "door_approach": round(float(status.door_approach), 2),
         "door_roi": status.door_roi,
         "door_box": status.door_box,
         "door_conf": float(status.door_conf),
         "dwell_live_sec": float(status.dwell_sec_live),
+        "blackout": bool(status.blackout),
+        "blackout_sec": float(status.blackout_sec),
+        "luma": round(float(status.luma), 1),
+        "button_box": status.button_box,
+        "button_conf": round(float(status.button_conf), 2),
+        "button_source": status.button_source,
+        "button_unreachable": bool(status.button_unreachable),
+        "button_fall": bool(status.button_fall),
         "trap_door": _trap_door_threshold(),
         "trap_persons": _trap_min_persons(),
     }

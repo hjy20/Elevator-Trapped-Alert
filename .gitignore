@@ -29,6 +29,7 @@ data/raw/*
 # --- 本地数据库（sqlite 兜底） ---
 elevator.db
 elevator.db-journal
+elevator.db.bak-*
 
 # --- 运行时产物 ---
 *.log
@@ -45,3 +46,5 @@ desktop.ini
 # --- 工具临时快照（merkle 校验等，不是代码/文档） ---
 .merkle-snapshot.json
 *.iml
+# --- 界面截图（本地验证用） ---
+_ui_shots/

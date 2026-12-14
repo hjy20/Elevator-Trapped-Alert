@@ -72,7 +72,19 @@ from .upload_features import (
 log = logging.getLogger("elevator.upload.worker")
 
 ACTIVE_LIMIT = 4
+# 紧急按钮面板 + "够不到按钮"帧（由特征阶段产出，判决阶段消费）
+BUTTON_NAME = "source_button.json"
+# 判断某帧是否属于"够不到按钮"时允许的时间容差（采样 5 Hz，一帧约 200 ms）
+BUTTON_MATCH_TOLERANCE_MS = 600
+# 可以拿「靠近门」当判困硬门槛的门区来源。弱自动识别（auto_weak）只算参考：
+# 门区错一次不该把"困人"一起判错。
+TRAP_TRUSTED_ROI_SOURCES = ("client", "sidecar", "auto")
 _POISON = "__stop__"
+
+
+def roi_trusted_for_trap(roi_source: Any) -> bool:
+    """该门区来源是否可信到可以当「困人」的硬门槛。"""
+    return str(roi_source or "") in TRAP_TRUSTED_ROI_SOURCES
 
 
 def _queue_size() -> int:
@@ -103,12 +115,20 @@ def build_runtime_config(record: UploadRecord) -> RuntimeConfig:
     )
     try:
         dwell = float(getattr(config, "UPLOAD_DWELL_SECONDS", 8.0))
+        fall_persist = float(getattr(config, "UPLOAD_FALL_PERSIST_SEC", 1.5))
     except (TypeError, ValueError):
-        dwell = 8.0
-    if dwell != cfg.thresholds.dwell_threshold:
+        dwell, fall_persist = 8.0, 1.5
+    if (
+        dwell != cfg.thresholds.dwell_threshold
+        or fall_persist != cfg.thresholds.fall_persist_sec
+    ):
         cfg = dataclasses.replace(
             cfg,
-            thresholds=dataclasses.replace(cfg.thresholds, dwell_threshold=dwell),
+            thresholds=dataclasses.replace(
+                cfg.thresholds,
+                dwell_threshold=dwell,
+                fall_persist_sec=max(0.0, float(fall_persist)),
+            ),
         )
     return cfg
 
@@ -185,6 +205,215 @@ def decorate_reason(
         decision,
         reason=list(decision.reason) + extra,
     )
+
+
+def write_button_info(path: Path, result: FeatureResult) -> None:
+    """把按钮面板与「够不到按钮」的时间戳落到侧车文件（供判决阶段使用）。"""
+    payload = {
+        "box": result.button_box,
+        "source": str(result.button_source or ""),
+        "unreach_ts": [int(v) for v in (result.button_unreach_ts or [])],
+        "hand_stuck_ts": [int(v) for v in (result.hand_stuck_ts or [])],
+        "door_forced_ts": [int(v) for v in (result.door_forced_ts or [])],
+        "posture_counts": dict(result.posture_counts or {}),
+    }
+    _atomic_write_text(path, json.dumps(payload, ensure_ascii=False))
+
+
+def read_button_info(path: Path) -> Optional[Dict[str, Any]]:
+    """读回按钮侧车；缺失/损坏都当作「没有按钮证据」（不影响判决）。"""
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def apply_button_evidence(
+    decisions: List[Decision],
+    info: Optional[Dict[str, Any]],
+    tolerance_ms: int = BUTTON_MATCH_TOLERANCE_MS,
+) -> List[Decision]:
+    """给「够不到按钮」窗口里的告警追加标注条目（不回灌 B 的 reason 白名单）。
+
+    只在**已经成立的告警**上追加子类标签：一条正常的判决不会因为按钮推断而升级。
+    倒地（faint）→ ``倒地 · 够不到按钮``；困人（trapped）→ ``被困且够不到按钮``。
+    """
+    if not info:
+        return decisions
+    unreach = sorted(int(v) for v in (info.get("unreach_ts") or []))
+    if not unreach:
+        return decisions
+    box = info.get("box")
+    source = str(info.get("source") or "")
+    out: List[Decision] = []
+    for decision in decisions:
+        event = str(decision.event_type)
+        if event not in ("faint", "trapped"):
+            out.append(decision)
+            continue
+        ts = int(decision.ts)
+        if not any(abs(ts - item) <= tolerance_ms for item in unreach):
+            out.append(decision)
+            continue
+        extra = [
+            "button_unreachable=true",
+            "fall=true" if event == "faint" else "fall=false",
+        ]
+        if source:
+            extra.append("button_source=%s" % source)
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            try:
+                extra.append(
+                    "button_box=%.3f,%.3f,%.3f,%.3f" % tuple(float(v) for v in box)
+                )
+            except (TypeError, ValueError):
+                pass
+        out.append(dataclasses.replace(decision, reason=list(decision.reason) + extra))
+    return out
+
+
+def _stuck_run_seconds(stamps: List[int], ts: int, gap_ms: int = 900) -> float:
+    """命中时间戳里与 ``ts`` 同一段（相邻间隔 <= gap_ms）的持续秒数。"""
+    ordered = sorted(int(v) for v in stamps)
+    if not ordered:
+        return 0.0
+    runs: List[tuple] = []
+    start = previous = ordered[0]
+    for value in ordered[1:]:
+        if value - previous > gap_ms:
+            runs.append((start, previous))
+            start = value
+        previous = value
+    runs.append((start, previous))
+    nearest = min(ordered, key=lambda value: abs(value - int(ts)))
+    for run_start, run_end in runs:
+        if run_start <= nearest <= run_end:
+            return (run_end - run_start) / 1000.0
+    return 0.0
+
+
+def apply_hand_stuck_evidence(
+    decisions: List[Decision],
+    info: Optional[Dict[str, Any]],
+    tolerance_ms: int = BUTTON_MATCH_TOLERANCE_MS,
+) -> List[Decision]:
+    """「手/腕卡在门缝里」单独成一条告警（契约事件类型用 trapped，标签写 reason）。
+
+    手被门夹住是会受伤的紧急情况，即便没有困人/倒地也必须报：
+    把窗口内的 `normal` 判决升级成 `urgency=2 / trapped`，reason 里写 ``hand_stuck=true``；
+    已经是困人/倒地的判决只追加标签，不改紧急度。
+    """
+    if not info:
+        return decisions
+    stamps = sorted(int(v) for v in (info.get("hand_stuck_ts") or []))
+    if not stamps:
+        return decisions
+    out: List[Decision] = []
+    for decision in decisions:
+        ts = int(decision.ts)
+        if not any(abs(ts - item) <= tolerance_ms for item in stamps):
+            out.append(decision)
+            continue
+        hold_sec = _stuck_run_seconds(stamps, ts)
+        detail = "手/腕持续卡在门缝 %.1fs" % hold_sec
+        if str(decision.event_type) == "normal" and not decision.trapped:
+            reason = list(decision.reason) + ["hand_stuck=true", detail]
+            out.append(
+                dataclasses.replace(
+                    decision,
+                    trapped=True,
+                    urgency=2,
+                    event_type="trapped",
+                    reason=reason,
+                )
+            )
+        else:
+            out.append(
+                dataclasses.replace(
+                    decision, reason=list(decision.reason) + ["hand_stuck=true", detail]
+                )
+            )
+    return out
+
+
+def apply_posture_evidence(
+    decisions: List[Decision], info: Optional[Dict[str, Any]]
+) -> List[Decision]:
+    """把整段的姿态结论补进判据（`posture=crouch` = 蹲坐，不是倒地）。
+
+    契约里没有"姿态"字段，所以只在**已成立的告警**的 reason 里写清楚：
+    这段片子的人是蹲坐/坐地（`crouch`），而不是躺着 —— 避免看板/复盘时
+    把"人蹲在角落"误读成"人倒下了"。
+    """
+    if not info:
+        return decisions
+    counts = info.get("posture_counts") or {}
+    if not isinstance(counts, dict) or not counts:
+        return decisions
+    dominant = max(counts.items(), key=lambda item: int(item[1] or 0))[0]
+    if dominant not in ("crouch", "lying"):
+        return decisions
+    out: List[Decision] = []
+    for decision in decisions:
+        if str(decision.event_type) == "normal":
+            out.append(decision)
+            continue
+        out.append(
+            dataclasses.replace(
+                decision, reason=list(decision.reason) + ["posture=%s" % dominant]
+            )
+        )
+    return out
+
+
+def apply_door_forced_evidence(
+    decisions: List[Decision],
+    info: Optional[Dict[str, Any]],
+    tolerance_ms: int = BUTTON_MATCH_TOLERANCE_MS,
+) -> List[Decision]:
+    """「持续贴门 + 同一人手从门缝向外拉开」单独成一条 U2 扒门告警。
+
+    没有困人/倒地时也会升级 normal：这条规则本身已包含持续贴门与动作两证，
+    不需要再满足 8 s 滞留；已有告警只追加判据，不降低紧急度。
+    """
+    if not info:
+        return decisions
+    stamps = sorted(int(v) for v in (info.get("door_forced_ts") or []))
+    if not stamps:
+        return decisions
+    out: List[Decision] = []
+    for decision in decisions:
+        ts = int(decision.ts)
+        if not any(abs(ts - item) <= tolerance_ms for item in stamps):
+            out.append(decision)
+            continue
+        hold_sec = _stuck_run_seconds(stamps, ts)
+        extra = [
+            "door_forced_open=true",
+            "hand_open_motion=true",
+            "door_approach>=0.80",
+            "贴门并扒门持续 %.1fs" % hold_sec,
+        ]
+        if str(decision.event_type) == "normal" and not decision.trapped:
+            out.append(
+                dataclasses.replace(
+                    decision,
+                    trapped=True,
+                    urgency=2,
+                    event_type="pry",
+                    reason=list(decision.reason) + extra,
+                )
+            )
+        else:
+            out.append(
+                dataclasses.replace(
+                    decision, reason=list(decision.reason) + extra
+                )
+            )
+    return out
 
 
 def write_decisions(path: Path, decisions: List[Decision]) -> None:
@@ -655,6 +884,32 @@ class UploadTaskManager:
                 kpts_path.unlink()
         except OSError as exc:  # noqa: BLE001 - 关键点写失败不影响判决
             log.warning("upload_kpts_write_failed upload=%s err=%s", record.upload_id, type(exc).__name__)
+        # 按钮面板 + 「够不到按钮」时间戳：判决阶段据此给告警追加子类标签
+        button_path = directory / BUTTON_NAME
+        try:
+            if (
+                result.button_box
+                or result.button_unreach_ts
+                or result.hand_stuck_ts
+                or result.door_forced_ts
+            ):
+                write_button_info(button_path, result)
+                log.info(
+                    "upload_button upload=%s box=%s unreach=%d hand_stuck=%d door_forced=%d",
+                    record.upload_id,
+                    result.button_box,
+                    len(result.button_unreach_ts or []),
+                    len(result.hand_stuck_ts or []),
+                    len(result.door_forced_ts or []),
+                )
+            elif button_path.exists():
+                button_path.unlink()
+        except OSError as exc:  # noqa: BLE001 - 按钮证据写失败不影响判决
+            log.warning(
+                "upload_button_write_failed upload=%s err=%s",
+                record.upload_id,
+                type(exc).__name__,
+            )
         if part_path.exists():
             try:
                 part_path.unlink()
@@ -692,7 +947,7 @@ class UploadTaskManager:
         cfg = build_runtime_config(record)
         # 「困人」阈值：门区识别成功（client/sidecar/auto）才要求「靠近门 ≥ 阈值」；
         # 未识别时退回旧规则（人数 + 停留），避免因为没门区而永远不判困人。
-        identified = str(record.roi_source) in ("client", "sidecar", "auto")
+        identified = roi_trusted_for_trap(record.roi_source)
         try:
             door_threshold = float(getattr(config, "UPLOAD_TRAP_DOOR", 0.60)) if identified else None
             min_persons = int(getattr(config, "UPLOAD_TRAP_PERSONS", 1))
@@ -727,6 +982,21 @@ class UploadTaskManager:
         except Exception:  # noqa: BLE001
             log.warning(
                 "upload_stuck_detect_failed upload=%s", record.upload_id, exc_info=True
+            )
+        # 紧急按钮：把「够不到按钮」窗口标注到已成立的告警上
+        try:
+            button_info = read_button_info(directory / BUTTON_NAME)
+            if button_info is not None:
+                decisions = apply_button_evidence(decisions, button_info)
+                # 手卡门：窗口内没有其他告警时单独成一条（手被门夹住是会受伤的紧急情况）
+                decisions = apply_hand_stuck_evidence(decisions, button_info)
+                # 贴门 + 扒门动作：两证同时成立才升级为扒门告警
+                decisions = apply_door_forced_evidence(decisions, button_info)
+                # 姿态结论：蹲坐 / 倒地 写进判据，避免"蹲在角落"被读成"倒下"
+                decisions = apply_posture_evidence(decisions, button_info)
+        except Exception:  # noqa: BLE001
+            log.warning(
+                "upload_button_apply_failed upload=%s", record.upload_id, exc_info=True
             )
         write_decisions(directory / DECISIONS_NAME, decisions)
         updated = self._write_state(record, "judged", decisions=decisions)
