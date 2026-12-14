@@ -63,8 +63,12 @@ def main() -> int:
           chunk.startswith(b"--frame\r\n") and b"\xff\xd8" in chunk)
 
     check("无权重时档位为 L0", _feature_mode_empty() == rt.FEATURE_MODE_L0)
-    _onnx = ROOT / "models" / "yolo11n-pose.onnx"
-    if _onnx.is_file():
+    _onnx = next(
+        (ROOT / "models" / n for n in ("yolo26n-pose.onnx", "yolo11n-pose.onnx")
+         if (ROOT / "models" / n).is_file()),
+        None,
+    )
+    if _onnx is not None:
         check("有 onnx 权重时档位为 L1", rt.detect_feature_mode() == rt.FEATURE_MODE_L1)
 
     src = (ROOT / "service" / "realtime.py").read_text(encoding="utf-8")
@@ -72,7 +76,8 @@ def main() -> int:
 
     check(
         "realtime.py 顶层无 numpy/onnxruntime/ultralytics/torch 导入",
-        re.search(r"^\s*(import|from)\s+(numpy|onnxruntime|ultralytics|torch)", src, re.M) is None,
+        # 只查模块顶层（第 0 列）：函数里的延迟导入是允许的，正是"没装依赖也能起服务"的做法
+        re.search(r"^(import|from)\s+(numpy|onnxruntime|ultralytics|torch)", src, re.M) is None,
     )
 
     payload = rt.live_payload()

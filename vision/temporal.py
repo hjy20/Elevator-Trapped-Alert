@@ -77,6 +77,8 @@ class FallState:
     latched: bool = False
     suspect_frame: bool = False
     crouch_like: bool = False
+    shape_lying: bool = False
+    shape_hold_sec: float = 0.0
 
     def as_dict(self) -> Dict[str, Any]:
         return {
@@ -86,6 +88,8 @@ class FallState:
             "latched": self.latched,
             "suspect_frame": self.suspect_frame,
             "crouch_like": self.crouch_like,
+            "shape_lying": self.shape_lying,
+            "shape_hold_sec": round(self.shape_hold_sec, 2),
         }
 
 
@@ -94,26 +98,71 @@ class FallFilter:
 
     MIN_EVALUABLE = 4          # 窗口里至少要有这么多"可评估帧"才敢给结论
     MIN_SPAN_SEC = 0.8         # 且窗口跨度至少 0.8s，避免开头几帧就下结论
+    UPRIGHT_ANGLE = 45.0       # 躯干夹角小于此值视为"直立"，记录最近一次直立时刻
+    FAST_ANGLE = 90.0          # 直立后短时间内躯干超过此角度（近水平/水平以下）视为"立转倒"瞬态
+    TRANSITION_SEC = 1.5       # "最近一次直立"到"横卧"允许的最大间隔
 
     def __init__(self, cfg: FallConfig) -> None:
         self.cfg = cfg
         self._window = SlidingWindow(cfg.window_sec)
         self._evaluable_window = SlidingWindow(cfg.window_sec)
         self._last_evaluable_ts: Optional[int] = None
+        self._last_upright_ts: Optional[int] = None
+        self._reset_for_upright_ts: Optional[int] = None
+        self._shape_since: Optional[int] = None
         self.state = FallState()
 
     def reset(self) -> None:
         self._window.clear()
         self._evaluable_window.clear()
         self._last_evaluable_ts = None
+        self._last_upright_ts = None
+        self._reset_for_upright_ts = None
+        self._shape_since = None
         self.state = FallState()
 
     def update(self, ts: int, features: FallFeatures) -> float:
         ts = int(ts)
         self.state.suspect_frame = bool(features.suspect and features.evaluable)
         self.state.crouch_like = bool(features.crouch_like)
+        self.state.shape_lying = bool(features.shape_lying and features.evaluable)
+
+        # 形状塌缩（鱼眼俯视下唯一可靠的证据）单独计"持续时长"：
+        # 人压在画面里 1.5 s 就足以确认倒地，不必等 3 s 窗口里凑够 70% 票。
+        if self.state.shape_lying:
+            if self._shape_since is None:
+                self._shape_since = ts
+            self.state.shape_hold_sec = max(0.0, (ts - self._shape_since) / 1000.0)
+        else:
+            self._shape_since = None
+            self.state.shape_hold_sec = 0.0
 
         if features.evaluable:
+            angle = features.angle_deg
+            if angle is not None and angle < self.UPRIGHT_ANGLE:
+                self._last_upright_ts = ts
+            # "立转倒"瞬态：刚才还直立，现在躯干近水平/头低于髋 —— 倒地证据
+            # 从姿态切换这一刻重新计票，不让倒地前的直立帧稀释投票窗口
+            # （否则告警延迟恒等于 vote_ratio × window_sec）。
+            horizontal = (
+                (angle is not None and angle >= self.FAST_ANGLE) or features.head_below_hip
+                or features.shape_lying
+            )
+            if (
+                features.suspect
+                and horizontal
+                and not self.state.latched
+                and self._last_upright_ts is not None
+                and 0 < ts - self._last_upright_ts <= int(self.TRANSITION_SEC * 1000)
+                and self._last_upright_ts != self._reset_for_upright_ts
+            ):
+                # 每次立转倒只重置一次：后面持续横卧的帧要让窗口正常累积，
+                # 否则窗口永远只有 1 帧、跨度永远不够 MIN_SPAN_SEC。
+                # 已锁存时不重置：倒地后的短暂抬手/微起身不该把证据清零。
+                self._window.clear()
+                self._evaluable_window.clear()
+                self._reset_for_upright_ts = self._last_upright_ts
+
             self._last_evaluable_ts = ts
             self._window.push(ts, 1.0 if features.suspect else 0.0)
             self._evaluable_window.push(ts, 1.0)
@@ -121,6 +170,17 @@ class FallFilter:
         suspects = self._window.values(ts)
         evaluable = len(self._evaluable_window.values(ts))
         self.state.evaluable = evaluable
+
+        # 形状证据持续够久：直接锁存。这条路径不要求下肢关键点、
+        # 也不受 MIN_EVALUABLE / vote_ratio 影响（角度路径的补充，不是替代）。
+        if (
+            self._shape_since is not None
+            and ts - self._shape_since >= int(round(self.cfg.shape_persist_sec * 1000))
+        ):
+            self.state.latched = True
+            self.state.prob = float(self.cfg.high_prob)
+            self.state.ratio = max(self.state.ratio, float(self.cfg.vote_ratio))
+            return self.state.prob
 
         if evaluable < self.MIN_EVALUABLE or self._window.span_sec < self.MIN_SPAN_SEC:
             self.state.ratio = 0.0

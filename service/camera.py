@@ -1295,9 +1295,16 @@ def frame_jpeg(source: CameraSource, frame: int) -> Tuple[bytes, int]:
 
 
 def frame_payload(
-    source_id: str, frame: Any = None, ts: Any = None, now: Optional[int] = None
+    source_id: str,
+    frame: Any = None,
+    ts: Any = None,
+    now: Optional[int] = None,
+    annotate: bool = True,
 ) -> Tuple[bytes, int, int]:
-    """`GET /api/v1/camera/frame` 的服务层入口：越界不钳制（400 CAM_BAD_FRAME）。"""
+    """`GET /api/v1/camera/frame` 的服务层入口：越界不钳制（400 CAM_BAD_FRAME）。
+
+    `annotate=True` 时把检测框/骨架画回画面（看板默认），`False` 返回原始帧（省推理）。
+    """
     source = require_source(source_id)
     if not source.video_path.is_file():
         raise CameraError(
@@ -1331,7 +1338,7 @@ def frame_payload(
         )
 
     ts_ms = int(source.anchor_ts_ms) + index * step
-    key = (source.source_id, index)
+    key = (source.source_id, index, bool(annotate))
     cached = _FRAME_CACHE.get(key)
     if cached is not None and current - cached[0] < FRAME_CACHE_TTL_MS:
         return cached[1], index, ts_ms
@@ -1345,8 +1352,163 @@ def frame_payload(
             "当前环境不支持截帧：%s" % str(exc),
             source_id=source.source_id,
         )
-    _frame_cache_put(key, current, data)
+    if annotate:
+        data = annotate_jpeg(data, source=source, index=index)
+    # 时间戳取「画完的时刻」而不是请求进入时刻：叠加要跑一次推理（首次含模型加载
+    # 可达 1 s 量级），用进入时刻写缓存会让条目一写就过期，同帧再请求又要重解码。
+    _frame_cache_put(key, int(now_ms()), data)
     return data, index, ts_ms
+
+
+# ---------------------------------------------------------------- 检测叠加
+
+_OVERLAY_DET: Any = None
+_OVERLAY_DET_GAVE_UP = False
+# source_id -> {frame: [17x3, ...]}；渲染类演示源用旁挂关键点，真实视频走模型推理
+_KPTS_CACHE: Dict[str, Dict[int, List[Any]]] = {}
+_KPTS_MTIME: Dict[str, Tuple[int, int]] = {}
+
+
+def _overlay_detector() -> Any:
+    """懒加载姿态检测器（与实时链路同一份权重），失败后不再重试。"""
+    global _OVERLAY_DET, _OVERLAY_DET_GAVE_UP
+    if _OVERLAY_DET is not None or _OVERLAY_DET_GAVE_UP:
+        return _OVERLAY_DET
+    try:
+        from .realtime import _PoseDetector, _pose_model_path
+
+        model = _pose_model_path()
+        if model is None:
+            _OVERLAY_DET_GAVE_UP = True
+            return None
+        detector = _PoseDetector(model)
+        detector.conf = 0.25
+        detector.min_ratio = 0.002
+        _OVERLAY_DET = detector
+    except Exception as exc:  # noqa: BLE001 - 叠加失败只降级为原图
+        log.warning("overlay_detector_unavailable err=%s", type(exc).__name__)
+        _OVERLAY_DET_GAVE_UP = True
+        return None
+    return _OVERLAY_DET
+
+
+def _sidecar_persons(source: "CameraSource", index: int) -> List[Any]:
+    """读旁挂 `kpts.jsonl` 里第 index 帧的关键点组（按文件 mtime 失效重载）。"""
+    path = getattr(source, "kpts_path", None)
+    if path is None:
+        return []
+    try:
+        stat = path.stat()
+    except OSError:
+        return []
+    key = str(path)
+    stamp = (int(stat.st_mtime), int(stat.st_size))
+    if _KPTS_MTIME.get(key) != stamp:
+        rows: Dict[int, List[Any]] = {}
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        item = json.loads(line)
+                    except ValueError:
+                        continue
+                    persons = item.get("persons")
+                    if isinstance(persons, list):
+                        rows[int(item.get("frame", -1))] = persons
+        except OSError:
+            return []
+        _KPTS_CACHE[key] = rows
+        _KPTS_MTIME[key] = stamp
+    return list(_KPTS_CACHE.get(key, {}).get(int(index), []) or [])
+
+
+def _boxes_from_persons(persons: List[Any]) -> Tuple[List[List[int]], List[Any]]:
+    """由关键点推检测框：可见点包围盒外扩 8%，替代模型检不到人的渲染素材。"""
+    boxes: List[List[int]] = []
+    kept: List[Any] = []
+    for person in persons:
+        try:
+            points = [p for p in person if float(p[2]) > 0.30]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if len(points) < 4:
+            continue
+        xs = [float(p[0]) for p in points]
+        ys = [float(p[1]) for p in points]
+        x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+        pad_x = max(6.0, (x2 - x1) * 0.08)
+        pad_y = max(8.0, (y2 - y1) * 0.08)
+        boxes.append(
+            [int(x1 - pad_x), int(y1 - pad_y), int(x2 - x1 + 2 * pad_x), int(y2 - y1 + 2 * pad_y)]
+        )
+        kept.append(person)
+    return boxes, kept
+
+
+def annotate_jpeg(
+    data: bytes, source: Optional["CameraSource"] = None, index: Optional[int] = None
+) -> bytes:
+    """把检测框/骨架画到单帧 JPEG 上；任何失败都返回原图（看板不能因为叠加而白屏）。"""
+    try:
+        import cv2
+        import numpy as np
+
+        from .overlay import draw_detections
+
+        boxes: List[List[int]] = []
+        kpts: List[Any] = []
+
+        detector = _overlay_detector()
+        if detector is not None:
+            buffer = np.frombuffer(data, dtype=np.uint8)
+            image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+            if image is None:
+                return data
+            boxes, kpts = detector.detect(image)
+        else:
+            buffer = np.frombuffer(data, dtype=np.uint8)
+            image = cv2.imdecode(buffer, cv2.IMREAD_COLOR)
+            if image is None:
+                return data
+
+        if not boxes and source is not None and index is not None:
+            # 渲染/动画类素材：YOLO 检不到人（域外），改用它自带的关键点画框，保证看板上能看到人
+            persons = _sidecar_persons(source, int(index))
+            boxes, kpts = _boxes_from_persons(persons)
+
+        if not boxes:
+            return data
+
+        fall_probs: List[float] = []
+        from .realtime import _fall_metrics
+
+        for box, kp in zip(boxes, kpts):
+            prob = 0.0
+            if kp is not None:
+                try:
+                    prob, _raw = _fall_metrics(
+                        box, kp, int(image.shape[1]), int(image.shape[0])
+                    )
+                except Exception:  # noqa: BLE001
+                    prob = 0.0
+            fall_probs.append(float(prob))
+
+        drawn = draw_detections(
+            image,
+            boxes,
+            kpts,
+            fall_prob=max(fall_probs) if fall_probs else 0.0,
+            fall_probs=fall_probs,
+            count=len(boxes),
+        )
+        ok, encoded = cv2.imencode(".jpg", drawn, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        return bytes(encoded.tobytes()) if ok else data
+    except Exception as exc:  # noqa: BLE001
+        log.warning("overlay_draw_failed err=%s", type(exc).__name__)
+        return data
 
 
 # ---------------------------------------------------------------- 自检

@@ -260,8 +260,13 @@ def benchmark_model(video: Path, cfg: Any) -> Dict[str, Any]:
     return {"model_ms_per_frame": round(median_ms, 1), "model_fps": round(1000.0 / median_ms, 1)}
 
 
-def run(cases: Sequence[str], backend: str, out_dir: Path) -> Dict[str, Any]:
-    cfg = load_config()
+def run(
+    cases: Sequence[str],
+    backend: str,
+    out_dir: Path,
+    onnx: Optional[str] = None,
+) -> Dict[str, Any]:
+    cfg = load_config(overrides={"model.onnx": onnx} if onnx else None)
     bench: Dict[str, Any] = {}
     if backend == "onnx" and cases:
         first_video = resolve_path(str(load_label(cases[0])["video"]))
@@ -313,10 +318,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--cases", nargs="*", default=list(CASE_ORDER), choices=list(CASE_ORDER))
     parser.add_argument("--backend", default="onnx", choices=["onnx", "yolo", "synthetic"])
     parser.add_argument("--out-dir", default=None, help="默认 results/")
+    parser.add_argument(
+        "--onnx",
+        default=None,
+        help="显式指定 ONNX 权重（A/B 对比不同模型时用，如 models/yolo26n-pose.onnx）",
+    )
     args = parser.parse_args(argv)
 
     out_dir = resolve_path(args.out_dir) if args.out_dir else RESULTS_DIR
-    report = run(args.cases, args.backend, out_dir)
+    report = run(args.cases, args.backend, out_dir, onnx=args.onnx)
     print(json.dumps(report["aggregate"], ensure_ascii=False, indent=2))
     return 0
 

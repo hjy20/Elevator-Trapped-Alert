@@ -1,0 +1,30 @@
+# 云服务器精简依赖（用于 ECS 部署，版本与 requirements.lock.txt 完全一致）
+#
+# 为什么可以精简：
+#   - ultralytics 只在 vision/sources.py 的 `yolo` 后端里**延迟导入**，云上用
+#     仓库自带的 ONNX 权重（onnxruntime / cv2.dnn）时完全不需要它；
+#     装了它等于把 torch 一起拉下来（约 1.5~2.5 GB），2C4G 的 ECS 磁盘会吃紧。
+#   - matplotlib 只在 model/eval.py 的画图函数里延迟导入，服务不画图。
+#   - scikit-learn 只有离线评测脚本用。
+#
+# 用到的东西：看板(FastAPI) + 上传判定(onnxruntime) + 告警落库(RDS/SQLite)
+#             + 去重缓存(Redis/内存)
+#
+# 安装：
+#   .venv/bin/pip install -r requirements-cloud.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+#
+# 如果要在云上跑 model/ 的评测脚本（model/eval.py --cases all），
+# 请改用完整版： .venv/bin/pip install -r requirements.lock.txt
+
+# 视觉
+opencv-python==4.10.0.84
+onnxruntime==1.19.0
+numpy==1.26.4
+
+# 服务
+fastapi==0.115.0
+uvicorn==0.32.0
+
+# 云服务（只在 DB_MODE=rds / CACHE_MODE=redis 时真正连接，装了不影响 sqlite/memory）
+mysql-connector-python==9.0.0
+redis==5.0.8

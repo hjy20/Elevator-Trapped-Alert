@@ -128,6 +128,24 @@ def delete_alerts(status: str = "all") -> int:
         return int(cur.rowcount or 0)
 
 
+def delete_alert(alert_id: int) -> int:
+    """删除单条告警；不存在时返回 0（幂等）。"""
+    with _conn() as conn:
+        cur = conn.execute("DELETE FROM alerts WHERE id = ?", (int(alert_id),))
+        return int(cur.rowcount or 0)
+
+
+def delete_alerts_by_ids(ids: List[int]) -> int:
+    """按 id 批量删除告警；空列表返回 0。"""
+    values = sorted({int(item) for item in (ids or [])})
+    if not values:
+        return 0
+    with _conn() as conn:
+        placeholders = ",".join("?" for _ in values)
+        cur = conn.execute(f"DELETE FROM alerts WHERE id IN ({placeholders})", values)
+        return int(cur.rowcount or 0)
+
+
 def has_active_alert(
     device_id: str, event_type: str, urgency: int, location: str
 ) -> bool:
@@ -160,11 +178,18 @@ def upsert_device(device_id: str, ts: int, model_version: Optional[str] = None) 
 def list_devices() -> List[Dict[str, Any]]:
     now = now_ms()
     with _conn() as conn:
-        rows = conn.execute("SELECT * FROM devices ORDER BY last_seen DESC").fetchall()
+        # alert_count 让看板能区分「真在跑的电梯」和「只剩一行的空设备」
+        rows = conn.execute(
+            """SELECT d.*,
+                      (SELECT COUNT(*) FROM alerts a WHERE a.device_id = d.device_id) AS alert_count
+               FROM devices d
+               ORDER BY d.last_seen DESC"""
+        ).fetchall()
     out = []
     for r in rows:
         item = dict(r)
         item["online"] = (now - int(item.get("last_seen") or 0)) < config.DEVICE_OFFLINE_MS
+        item["alert_count"] = int(item.get("alert_count") or 0)
         out.append(item)
     return out
 

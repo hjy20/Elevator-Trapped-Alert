@@ -1,12 +1,12 @@
 /* ============================================================
  * 梯安运营后台 · 正式脚本（六页）
  * 版式来源：已确认的浅色运营后台样片（ops_overview / ops_live）。
- *   · 运营总览：KPI + 告警趋势 + 待处置 + 设备运行 + 云端链路
- *   · 视频上传 / 接入：真实配额 / 上传记录 / 打开原上传面板
- *   · 实时监控：沿用原 camPanel（视频/判定链路不换）+ 实时判定 + IMU 未接入占位
+ *   · 运营总览：KPI + 告警趋势 + 待处置 + 设备运行
+ *   · 视频回放：真实配额 / 上传记录 / 打开原上传面板
+ *   · 实时监控：沿用原 camPanel（视频/判定链路不换）+ 实时判定 + 视觉信号
  *   · 告警中心：真实告警表 + 证据帧 + 判定依据 + 两步确认处置
- *   · 数据分析：真实告警聚合（趋势/构成/响应时长），双通道消融如实显示暂无
- *   · 设备与云端：真实设备表 + 云资源与环境 + 云边链路
+ *   · 数据分析：真实告警聚合（趋势/构成/响应时长）
+ *   · 设备与云端：真实设备表 + 云资源与环境
  * 所有数字来自真实接口；取不到显示「暂无 / —」，不编造。
  * ============================================================ */
 (function () {
@@ -108,11 +108,30 @@
     refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6.3"/><path d="M20 4.5V11h-6.5"/></svg>',
     trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5h15"/><path d="M9 6.5V4.8A1.3 1.3 0 0 1 10.3 3.5h3.4A1.3 1.3 0 0 1 15 4.8v1.7"/><path d="M6.5 6.5 7.4 19a1.5 1.5 0 0 0 1.5 1.4h6.2a1.5 1.5 0 0 0 1.5-1.4l.9-12.5"/><path d="M10 10.5v6M14 10.5v6"/></svg>',
     wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9a13 13 0 0 1 17 0"/><path d="M6.5 12.5a8.5 8.5 0 0 1 11 0"/><path d="M9.5 16a4 4 0 0 1 5 0"/><path d="M12 19.5h.01"/></svg>',
-    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 21 8l-9 4.5L3 8l9-4.5Z"/><path d="M4.5 12.5 12 16.25l7.5-3.75"/><path d="M4.5 16.5 12 20.25l7.5-3.75"/></svg>'
+    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 21 8l-9 4.5L3 8l9-4.5Z"/><path d="M4.5 12.5 12 16.25l7.5-3.75"/><path d="M4.5 16.5 12 20.25l7.5-3.75"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.5"/><path d="M12 2.5v2M12 19.5v2M4.5 12h-2M21.5 12h-2M5.3 5.3 3.9 3.9M20.1 20.1l-1.4-1.4M18.7 5.3l1.4-1.4M3.9 20.1l1.4-1.4"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 15.2A8.5 8.5 0 0 1 8.8 4a8.5 8.5 0 1 0 11.2 11.2Z"/></svg>'
   };
 
   var URG_LABEL = { 0: "正常", 1: "关注", 2: "告警", 3: "紧急" };
   var EVT_LABEL = { normal: "正常乘梯", estop: "电梯急停", trapped: "人员被困", pry: "扒门求助", faint: "有人倒地" };
+  // 契约事件类型只有 trapped/pry；黑屏、卡门、扒门的细分标签写在 reason 里。
+  function alertLabel(a) {
+    var text = ((a && a.reason) || []).join(" ");
+    if (/button_unreachable=true/.test(text)) {
+      return /fall=true/.test(text) ? "倒地 · 够不到按钮" : "够不到紧急按钮";
+    }
+    if (/hand_stuck=true/.test(text)) {
+      return /fall=true/.test(text) ? "倒地 · 手卡门" : "手卡门（手/腕夹在门缝）";
+    }
+    if (/door_forced_open=true/.test(text)) {
+      return (a && a.event_type) === "faint" ? "倒地 · 贴门扒门" : "贴门扒门";
+    }
+    if (/blackout=true/.test(text)) return "画面黑屏";
+    if (/door_stuck=true/.test(text)) return "卡门";
+    if (/door_pry=true/.test(text)) return "扒门";
+    return EVT_LABEL[(a && a.event_type) || ""] || (a && a.event_type) || "未知事件";
+  }
   var KPTS_LABEL = {
     yolo_live: "YOLO 实时推理",
     sidecar: "随件侧车 · 非实时检出",
@@ -129,28 +148,37 @@
   var UP_VERDICT = { normal: "正常", trapped: "困人", faint: "有人倒地", pry: "扒门", estop: "急停" };
   var AL_STATUS_LABEL = { active: "待处置", acked: "已处置" };
 
+  function readTheme() {
+    try {
+      return localStorage.getItem("elevator-ops-theme") === "light" ? "light" : "dark";
+    } catch (e) {
+      return "dark";
+    }
+  }
+
   var state = {
     page: "overview",
-    stats: null, alerts: [], devices: [], health: null, cam: null,
+    theme: readTheme(),
+    stats: null, alerts: [], devices: [], health: null, cam: null, camLive: null,
     upload: null, uploadErr: false, sources: [],
     vision: null, series: [], range: "today",
     liveBuilt: false, upBuilt: false, alBuilt: false, anBuilt: false, dvBuilt: false,
     sigTimer: null, lastJudgeAt: 0,
-    selAlert: null, alFilter: "all", alQuery: "",
+    selAlert: null, alFilter: "all", alQuery: "", alChecked: {},
     anRange: "7d"
   };
 
   /* ---------- 外壳 ---------- */
   var NAV = [
     ["overview", "运营总览", ICON.grid],
-    ["upload", "视频上传 / 接入", ICON.cloudUp],
+    ["upload", "视频回放", ICON.cloudUp],
     ["live", "实时监控", ICON.monitor],
     ["alerts", "告警中心", ICON.bell],
     ["analytics", "数据分析", ICON.chart],
     ["devices", "设备与云端", ICON.server]
   ];
   var CRUMB = {
-    overview: "运营总览", upload: "视频上传 / 接入", live: "实时监控",
+    overview: "运营总览", upload: "视频回放", live: "实时监控",
     alerts: "告警中心", analytics: "数据分析", devices: "设备与云端"
   };
   var PAGE_ID = {
@@ -164,7 +192,7 @@
       return '<button type="button" data-page="' + n[0] + '">' + n[2] + "<span>" + n[1] + "</span>" + badge + "</button>";
     }).join("");
     document.body.insertAdjacentHTML("afterbegin",
-      '<div id="opsRoot">' +
+      '<div id="opsRoot" class="' + (state.theme === "dark" ? "theme-dark" : "") + '">' +
         '<aside class="o-side">' +
           '<div class="o-logo"><span class="o-logo-mark">' + ICON.elevator + "</span>" +
             '<div class="o-logo-text"><b>梯安</b><i>ELEVATOR GUARD</i></div></div>' +
@@ -178,7 +206,7 @@
             '<div class="o-sc-row"><span>缓存</span><b id="oSideCache">—</b></div>' +
             '<div class="o-sc-foot" id="oSideFoot">最近检查 —</div>' +
           "</div>" +
-          '<div class="o-ver">v1.0 · DEMO</div>' +
+          '<div class="o-ver">v1.0</div>' +
         "</aside>" +
         '<div class="o-main-wrap">' +
           '<header class="o-top">' +
@@ -188,10 +216,11 @@
               '<input id="oSearchInput" type="text" placeholder="搜索电梯、告警、设备…" aria-label="搜索">' +
               "<kbd>⌘K</kbd></label>" +
             '<div class="o-top-right">' +
-              '<span class="o-demo">DEMO</span>' +
               '<span class="o-clock" id="oClock">—</span>' +
+              '<button type="button" class="o-bell" id="oThemeTop" aria-label="切换界面明暗"></button>' +
               '<button type="button" class="o-bell" id="oBell" aria-label="通知"><span hidden></span>' + ICON.bell + "<i id=\"oBellDot\" hidden></i></button>" +
-              '<div class="o-user"><span class="o-ava">值</span><div><b>值班员</b><small>物业值班室</small></div></div>' +
+              '<button type="button" class="o-logout" id="oLogout" aria-label="退出登录">退出</button>' +
+              '<div class="o-user"><span class="o-ava">R</span><div><b>root</b><small>管理员</small></div></div>' +
             "</div>" +
           "</header>" +
           '<main class="o-main">' +
@@ -206,7 +235,10 @@
       "</div>" +
       '<div id="oToast" role="status" aria-live="polite"></div>'
     );
+    // 上传弹窗挂在 body 下（不在 #opsRoot 内），用 body 上的主题类把弹窗也带上深色。
+    document.body.classList.toggle("theme-dark", state.theme === "dark");
     renderOverviewSkeleton();
+    syncThemeToggle();
     bindShell();
   }
 
@@ -215,6 +247,7 @@
       '<div class="o-page-head">' +
         "<div><h1>运营总览</h1><p>今日告警与设备运行概况 · 数据更新于 <span id=\"oOvUpdated\">—</span></p></div>" +
         '<div class="o-page-actions">' +
+          '<button type="button" class="o-btn" id="oThemeToggle" aria-pressed="false" title="切换界面明暗"></button>' +
           '<button type="button" class="o-btn" id="oExport">' + ICON.download + "导出日报</button>" +
           '<button type="button" class="o-btn primary" id="oGoAlerts">查看告警' + ICON.chevR + "</button>" +
         "</div>" +
@@ -253,18 +286,11 @@
             '<div class="o-dev-big"><div class="o-dev-label">在线电梯</div>' +
               '<div class="o-dev-value"><span id="oDevOn">—</span><small> / <span id="oDevAllN">—</span> 台</small></div>' +
               '<div class="o-bar"><i id="oDevBar" style="width:0%"></i></div>' +
-              '<div class="o-dev-note">近 5 分钟有心跳</div>' +
+              '<div class="o-dev-note">实时画面在线</div>' +
             "</div>" +
             '<div class="o-dev-list" id="oDevList"></div>' +
           "</div>" +
           '<div class="o-dev-strip" id="oDevStrip" hidden></div>' +
-        "</section>" +
-        '<section class="o-card o-cloud">' +
-          '<div class="o-card-head"><div><h2>云端链路</h2><p>边缘 → 云端 → 看板</p></div>' +
-            '<div class="o-head-right"><span id="oCloudChip" class="o-cloud-chip warn">检测中</span></div>' +
-          "</div>" +
-          '<div class="o-cloud-flow" id="oCloudFlow"></div>' +
-          '<div class="o-cloud-foot" id="oCloudFoot">—</div>' +
         "</section>" +
       "</div>";
   }
@@ -278,7 +304,39 @@
     "</article>";
   }
 
+  function syncThemeToggle() {
+    var dark = state.theme === "dark";
+    var btn = $("#oThemeToggle");
+    if (btn) {
+      btn.innerHTML = (dark ? ICON.sun : ICON.moon) + (dark ? "浅色模式" : "深色模式");
+      btn.setAttribute("aria-pressed", dark ? "true" : "false");
+    }
+    var top = $("#oThemeTop");
+    if (top) {
+      top.innerHTML = dark ? ICON.sun : ICON.moon;
+      top.setAttribute("aria-label", dark ? "切换到浅色模式" : "切换到深色模式");
+      top.title = dark ? "切换到浅色模式" : "切换到深色模式";
+    }
+  }
+
+  function toggleTheme() {
+    state.theme = state.theme === "dark" ? "light" : "dark";
+    try { localStorage.setItem("elevator-ops-theme", state.theme); } catch (e) { /* 隐私模式下仅本次生效 */ }
+    $("#opsRoot").classList.toggle("theme-dark", state.theme === "dark");
+    document.body.classList.toggle("theme-dark", state.theme === "dark");
+    syncThemeToggle();
+  }
+
   function bindShell() {
+    $("#oThemeToggle").addEventListener("click", toggleTheme);
+    $("#oThemeTop").addEventListener("click", toggleTheme);
+    $("#oLogout").addEventListener("click", function () {
+      if (window.__OPS_AUTH__ && typeof window.__OPS_AUTH__.logout === "function") {
+        window.__OPS_AUTH__.logout();
+      } else {
+        window.location.reload();
+      }
+    });
     $$(".o-nav button").forEach(function (btn) {
       btn.addEventListener("click", function () { go(btn.getAttribute("data-page")); });
     });
@@ -314,7 +372,6 @@
     });
     window.addEventListener("resize", function () {
       renderTrend();
-      drawImu();
       drawSignal();
       if (state.page === "analytics" && state.anBuilt) renderAnalytics();
     });
@@ -327,6 +384,16 @@
     el.classList.add("show");
     clearTimeout(el.__t);
     el.__t = setTimeout(function () { el.classList.remove("show"); }, 2200);
+  }
+
+  // 上传面板沿用 index.html 里的原生实现，这里只负责把它打开。
+  function openUploadPanel() {
+    var panel = document.getElementById("uploadPanel");
+    if (!panel) { toast("上传面板未加载"); return; }
+    if (panel.hidden) {
+      if (typeof window.openUpload === "function") window.openUpload();
+      else { panel.hidden = false; document.body.classList.add("modal-open"); }
+    }
   }
 
   function armConfirm(btn, done) {
@@ -350,6 +417,8 @@
   /* ---------- 切页 ---------- */
   function go(page) {
     state.page = page;
+    // 深色主题对所有页面生效；浅色主题保持原样。
+    $("#opsRoot").classList.toggle("theme-dark", state.theme === "dark");
     $$(".o-nav button").forEach(function (b) {
       b.classList.toggle("active", b.getAttribute("data-page") === page);
     });
@@ -361,10 +430,17 @@
     if (page === "live") {
       buildLivePage();
       moveCamPanel();
+      syncWorkspacePage("live");
       startSignalLoop();
       renderJudge(state.vision);
     } else if (page === "upload") {
+      // 回放页复用同一套画面 / 判定组件，只是强制回放模式
+      buildLivePage();
       ensureUploadPage();
+      moveCamPanel();
+      syncWorkspacePage("playback");
+      startSignalLoop();
+      renderJudge(state.vision);
       renderUpload();
     } else if (page === "alerts") {
       ensureAlertsPage();
@@ -377,6 +453,9 @@
       renderDevicesPage();
     } else {
       renderTrend();
+    }
+    if (page !== "live" && page !== "upload" && typeof window.setMediaPage === "function") {
+      window.setMediaPage("idle");
     }
     $(".o-main").scrollTop = 0;
   }
@@ -399,7 +478,7 @@
       var head = ["id", "时间", "设备", "楼层", "事件", "紧急度", "状态"];
       var rows = state.alerts.slice().sort(function (a, b) { return a.id - b.id; }).map(function (a) {
         return [a.id, fmtDT(new Date(Number(a.ts))), a.device_id, a.location || "",
-          EVT_LABEL[a.event_type] || a.event_type, URG_LABEL[a.urgency] || a.urgency, a.status];
+          alertLabel(a), URG_LABEL[a.urgency] || a.urgency, a.status];
       });
       downloadCsv("告警明细.csv", head, rows);
       toast("已导出告警明细 CSV（真实接口数据 " + rows.length + " 条）");
@@ -414,17 +493,17 @@
     state.liveBuilt = true;
     $("#oPageLive").innerHTML =
       '<div class="o-page-head">' +
-        "<div><h1>实时监控</h1><p>CCTV 画面与视觉判定叠加 · 画面源与判定同源（PRO_DASH_VISION）</p></div>" +
+        "<div><h1>实时监控</h1><p>仅接入本机摄像头 · 画面与判定同源（PRO_DASH_VISION）</p></div>" +
         '<div class="o-page-actions">' +
           '<span class="o-live-pill off" id="oLivePill"><i></i><span id="oLivePillText">等待画面</span></span>' +
-          '<button type="button" class="o-btn" id="oHistoryBtn">' + ICON.play + "历史回放</button>" +
           '<button type="button" class="o-btn o-icon-only" id="oExpandBtn" aria-label="放大查看">' + ICON.expand + "</button>" +
         "</div>" +
       "</div>" +
-      '<div class="o-live-grid">' +
+      '<div id="oLiveWorkspaceSlot">' +
+      '<div class="o-live-grid" id="oMediaWorkspace">' +
         '<div class="o-media-slot" id="oMediaSlot"></div>' +
         '<section class="o-card o-judge">' +
-          '<div class="o-card-head"><div><h2>实时判定</h2><p>视觉单通道判定 · IMU 未接入</p></div>' +
+          '<div class="o-card-head"><div><h2 id="oJudgeTitle">实时判定</h2><p id="oJudgeSub">本地摄像头 · 视觉单通道判定</p></div>' +
             '<div class="o-head-right"><span class="o-jchip u0" id="oJChip">待机</span></div>' +
           "</div>" +
           '<div class="o-judge-body">' +
@@ -440,24 +519,11 @@
             '<div class="o-jreasons" id="oJReasons"></div>' +
             '<div class="o-jadvice" id="oJAdvice">' + ICON.info + "<span>—</span></div>" +
             '<div class="o-jnotice">' + ICON.bell + '<span>通知记录：演示环境未配置通知通道（送达 0 条，不发送真实通知）</span></div>' +
-            '<div class="o-jactions">' +
+            '<div class="o-jactions" id="oJudgeActions">' +
               '<button type="button" class="o-btn primary" id="oAckBtn">' + ICON.check + "确认处置</button>" +
-              '<button type="button" class="o-btn" id="oDispatchBtn">派发工单</button>' +
-              '<button type="button" class="o-link" id="oFalseBtn">误报归档</button>' +
             "</div>" +
             '<div class="o-jmsg" id="oJMsg"></div>' +
             '<div class="o-jfoot" id="oJFoot">数据源：现场画面当前帧 · 骨架来源 —</div>' +
-          "</div>" +
-        "</section>" +
-        '<section class="o-card o-imu">' +
-          '<div class="o-card-head"><div><h2>IMU 三轴加速度</h2><p>服务端暂无 IMU 接入通道 · 判定链路为视觉单通道</p></div>' +
-            '<div class="o-head-right"><span class="o-cloud-chip warn">未接入</span></div>' +
-          "</div>" +
-          '<div class="o-imu-body">' +
-            '<div class="o-imu-legend"><s><i></i>AX</s><s><i></i>AY</s><s><i></i>AZ</s><span style="margin-left:auto">10 秒窗口 · 20Hz · 0 点</span></div>' +
-            '<div class="o-imu-chart"><canvas id="oImuCanvas"></canvas>' +
-              '<div class="o-imu-note"><b>IMU 传感器未接入 · 暂无数据</b>当前为视觉单通道判定，不使用 IMU 数值<small></small></div>' +
-            "</div>" +
           "</div>" +
         "</section>" +
         '<section class="o-card o-signal">' +
@@ -472,12 +538,9 @@
             '<canvas id="oSigCanvas" class="o-sig-canvas"></canvas>' +
           "</div>" +
         "</section>" +
+      "</div>" +
       "</div>";
 
-    $("#oHistoryBtn").addEventListener("click", function () {
-      go("upload");
-      toast("历史画面源在上传记录中选择「查看画面」即可回放");
-    });
     $("#oExpandBtn").addEventListener("click", function () {
       var big = document.getElementById("camBigBtn");
       if (big) big.click();
@@ -486,13 +549,6 @@
       var btn = $("#oAckBtn");
       armConfirm(btn, onJudgeAck);
     });
-    $("#oDispatchBtn").addEventListener("click", function () {
-      $("#oJMsg").textContent = "演示环境未接入工单系统 · 暂不派发";
-    });
-    $("#oFalseBtn").addEventListener("click", function () {
-      $("#oJMsg").textContent = "演示环境未接入归档流程 · 暂不归档（无该接口）";
-    });
-    drawImu();
   }
 
   function moveCamPanel() {
@@ -510,6 +566,57 @@
           '<div><span>贴门程度</span><b id="oStD">—</b></div>' +
           '<div><span>拥挤度</span><b id="oStC">—</b></div>' +
         "</div>");
+    }
+  }
+
+  // 同一套「画面 + 判定 + 信号」组件在实时监控与视频回放两页之间搬移。
+  function moveWorkspace(targetId) {
+    var ws = document.getElementById("oMediaWorkspace");
+    var slot = document.getElementById(targetId);
+    if (ws && slot && ws.parentElement !== slot) slot.appendChild(ws);
+  }
+
+  function syncWorkspacePage(page) {
+    var playback = page === "playback";
+    // 切页即换信号源：清掉上一页的采样，避免实时/回放数据串页。
+    state.vision = null;
+    state.series = [];
+    moveWorkspace(playback ? "oPlaybackWorkspaceSlot" : "oLiveWorkspaceSlot");
+    var ws = document.getElementById("oMediaWorkspace");
+    if (!ws) return;
+    ws.classList.toggle("is-playback", playback);
+    var cam = document.getElementById("camPanel");
+    if (cam) cam.classList.toggle("is-replay", playback);
+
+    var title = document.getElementById("oJudgeTitle");
+    var sub = document.getElementById("oJudgeSub");
+    if (title) title.textContent = playback ? "回放判定" : "实时判定";
+    if (sub) sub.textContent = playback ? "上传视频逐帧判定 · 非实时" : "本地摄像头 · 视觉单通道判定";
+    var actions = document.getElementById("oJudgeActions");
+    if (actions) actions.hidden = playback;
+
+    // 实时页：不显示上传源下拉、回放/播放控件；回放页：反向。
+    var sel = document.getElementById("camSource");
+    if (sel) {
+      sel.hidden = !playback || sel.options.length <= 1;
+      var autoOpt = sel.querySelector('option[value="auto"]');
+      if (autoOpt) autoOpt.hidden = playback;
+    }
+    var modeBtn = document.getElementById("camModeBtn");
+    if (modeBtn) modeBtn.hidden = true;
+    var doorBtn = document.getElementById("doorBtn");
+    if (doorBtn) doorBtn.hidden = playback;
+    var doorResetBtn = document.getElementById("doorResetBtn");
+    if (doorResetBtn) doorResetBtn.hidden = playback;
+    var buttonBtn = document.getElementById("buttonBtn");
+    if (buttonBtn) buttonBtn.hidden = playback;
+    ["camPlay", "camRetry", "camTime"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.hidden = !playback;
+    });
+
+    if (typeof window.setMediaPage === "function") {
+      window.setMediaPage(playback ? "playback" : "live");
     }
   }
 
@@ -548,14 +655,19 @@
   function renderJudge(v) {
     if (!$("#oJTitle")) return;
     var now = Date.now();
-    if (now - state.lastJudgeAt < 150 && state.page === "live") return;
+    if (now - state.lastJudgeAt < 150 && (state.page === "live" || state.page === "upload")) return;
     state.lastJudgeAt = now;
 
     var pid = $("#oLivePill"), ptxt = $("#oLivePillText");
     var liveMode = v && v.mode === "live";
     if (pid) {
-      pid.className = "o-live-pill " + (v && v.mode ? (liveMode ? "on" : "off") : "off");
-      ptxt.textContent = v && v.mode ? (liveMode ? "直播中" : "回放中") : "等待画面";
+      if (!v || !v.mode || v.mode === "idle") {
+        pid.className = "o-live-pill off";
+        ptxt.textContent = state.page === "live" ? "摄像头未连接" : "等待画面";
+      } else {
+        pid.className = "o-live-pill " + (liveMode ? "on" : "off");
+        ptxt.textContent = liveMode ? "直播中" : "回放中";
+      }
     }
 
     var persons = v ? num(v.person_count) : null;
@@ -567,7 +679,16 @@
     var title = "等待画面", chip = "待机", chipCls = "u0";
     if (v && v.mode && v.mode !== "idle") {
       if (fall != null && fall >= 0.7) { title = "倒地风险"; chip = "紧急 · U3"; chipCls = "u3"; }
-      else if (door != null && door >= 0.7) { title = "贴门异常"; chip = "告警 · U2"; chipCls = "u2"; }
+      else if (v.blackout) { title = "画面持续黑屏"; chip = "告警 · U2"; chipCls = "u2"; }
+      else if (v.button_unreachable) { title = "够不到紧急按钮"; chip = "告警 · U2"; chipCls = "u2"; }
+      else if (v.door_forced_open) { title = "贴门并扒门"; chip = "告警 · U2"; chipCls = "u2"; }
+      else if (v.door_stuck) { title = "卡门异常"; chip = "告警 · U2"; chipCls = "u2"; }
+      else if (v.door_pry) {
+        title = "手部贴近门缝 · 未构成贴门扒门"; chip = "观察 · U1"; chipCls = "u1";
+      }
+      else if (door != null && door >= 0.8) {
+        title = "持续贴门 · 未检测到扒门动作"; chip = "观察 · U1"; chipCls = "u1";
+      }
       else if (persons === 0) { title = "画面无人"; chip = "关注 · U1"; chipCls = "u1"; }
       else if (persons != null) { title = "已识别 " + persons + " 人"; chip = "正常"; chipCls = "u0"; }
     }
@@ -606,16 +727,51 @@
     } else if (v && v.mode) {
       rs.push(reasonRow("na", "本帧无关键点 · 仅统计人数"));
     }
+    if (v && v.mode === "live" && v.blackout) {
+      rs.push(reasonRow("warn", "画面持续黑屏 <b>" +
+        (v.blackout_sec == null ? "—" : Number(v.blackout_sec).toFixed(1) + "s") +
+        "</b> · 黑屏前 1.5s 内仍有人员"));
+    }
+    if (v && v.mode === "live" && v.door_stuck) {
+      rs.push(reasonRow("warn", "人体框持续压在门区 · <b>判定卡门</b>"));
+    }
+    if (v && v.mode === "live" && v.door_forced_open) {
+      rs.push(reasonRow("warn", "持续贴门 ≥0.80 + 手从门缝向外拉开 · <b>判定贴门扒门</b>"));
+    }
+    if (v && v.mode === "live" && v.door_pry) {
+      rs.push(reasonRow("na", "腕部贴近门缝（仅辅助证据，不单独报警）"));
+    }
+    if (v && v.mode === "live") {
+      if (v.button_unreachable) {
+        rs.push(reasonRow("warn", "紧急按钮：<b>够不到</b>" +
+          (v.button_fall ? "（倒地）" : "（高度/距离超出可达范围）")));
+      } else if (v.button_box) {
+        rs.push(reasonRow("ok", "紧急按钮：已识别 · 当前可够到"));
+      } else {
+        rs.push(reasonRow("na", "紧急按钮：未标定/未识别 · 不参与判定（可点「标定按钮」）"));
+      }
+    }
     rs.push(reasonRow("na", "骨架来源：<b>" + esc(kptsSrcLabel(v)) + "</b>"));
     rs.push(reasonRow("na", "IMU 急停信号：<b>未接入 · 暂无数据</b>（视觉单通道判定）"));
     if (v && v.mode === "live" && v.door_roi === "unidentified") {
-      rs.push(reasonRow("na", "门区未标定 · 贴门不参与判定"));
+      rs.push(reasonRow("na", "门区未标定 · 贴门不参与判定（可点「标定门区」或「重新识别」）"));
+    } else if (v && v.mode === "live" && v.door_roi === "auto") {
+      rs.push(reasonRow("ok", "门区自动识别 · 置信度 <b>" +
+        Math.round((v.door_conf || 0) * 100) + "%</b>"));
+    } else if (v && v.mode === "live" && v.door_roi === "configured") {
+      rs.push(reasonRow("ok", "门区已人工标定 · 已按门框强边缘吸附"));
     }
     $("#oJReasons").innerHTML = rs.join("");
 
-    $("#oJAdvice").innerHTML = v && v.mode !== "live"
-      ? ICON.info + "<span>当前为上传回放画面（非实时）：判定用于演示阈值链路。真实接入后超阈值将生成告警并通知值班室。</span>"
-      : ICON.info + "<span>实时画面按帧判定；触发阈值将生成告警。IMU 通道未接入，请知悉判定依据仅来自视觉。</span>";
+    $("#oJAdvice").innerHTML = v && v.mode === "live" && v.blackout
+      ? ICON.info + "<span>画面持续黑屏且黑屏前有人：已按异常告警。请检查供电、遮挡或摄像头连接。</span>"
+      : v && v.mode === "live" && v.button_unreachable
+        ? ICON.info + "<span>紧急按钮够不到：已按异常告警。请确认是否有人倒地或按钮高度超出可达范围，并尽快联系值班室。</span>"
+        : v && v.mode === "live" && (v.door_stuck || v.door_pry)
+        ? ICON.info + "<span>门区异常动作：卡门为人体持续压在门区，扒门为腕部持续贴近门缝；已触发告警。</span>"
+        : v && v.mode !== "live"
+          ? ICON.info + "<span>当前为上传回放画面（非实时）：判定用于演示阈值链路。真实接入后超阈值将生成告警并通知值班室。</span>"
+          : ICON.info + "<span>实时画面按帧判定；触发阈值将生成告警。IMU 通道未接入，请知悉判定依据仅来自视觉。</span>";
 
     var foot = $("#oJFoot");
     if (foot) {
@@ -645,7 +801,7 @@
   function startSignalLoop() {
     if (state.sigTimer) return;
     state.sigTimer = setInterval(function () {
-      if (state.page === "live") { drawSignal(); renderJudge(state.vision); }
+      if (state.page === "live" || state.page === "upload") { drawSignal(); renderJudge(state.vision); }
     }, 1000);
   }
 
@@ -726,33 +882,33 @@
     for (var g = 0; g <= lignes; g++) {
       var vv = g * tickStep;
       var y = padT + innerH - innerH * g / lignes;
-      grid += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="#eef1f6" stroke-width="1"/>';
-      labels += '<text x="' + (padL - 9) + '" y="' + (y + 4) + '" text-anchor="end" font-size="10.5" fill="#5f6f82">' + vv + "</text>";
+      grid += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="var(--ochart-grid, #eef1f6)" stroke-width="1"/>';
+      labels += '<text x="' + (padL - 9) + '" y="' + (y + 4) + '" text-anchor="end" font-size="10.5" fill="var(--ochart-axis, #5f6f82)">' + vv + "</text>";
     }
     var xl = "";
     var every = state.range === "today" ? 4 : 1;
     buckets.forEach(function (b, i) {
       if (i % every === 0 || i === buckets.length - 1) {
         var x = padL + i * stepX;
-        xl += '<text x="' + x + '" y="' + (H - 7) + '" text-anchor="middle" font-size="10.5" fill="#5f6f82">' + b.label + "</text>";
+        xl += '<text x="' + x + '" y="' + (H - 7) + '" text-anchor="middle" font-size="10.5" fill="var(--ochart-axis, #5f6f82)">' + b.label + "</text>";
       }
     });
     var avg = total / buckets.length;
     var avgY = padT + innerH - (top ? avg / top * innerH : 0);
-    var avgLine = '<line x1="' + padL + '" y1="' + avgY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + avgY.toFixed(1) + '" stroke="#c3ccd8" stroke-width="1" stroke-dasharray="4 5"/>' +
-      '<text x="' + (W - padR - 2) + '" y="' + (avgY - 7).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="#5f6f82" stroke="#ffffff" stroke-width="3" paint-order="stroke">均值 ' + avg.toFixed(1) + " 起</text>";
+    var avgLine = '<line x1="' + padL + '" y1="' + avgY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + avgY.toFixed(1) + '" stroke="var(--ochart-avg, #c3ccd8)" stroke-width="1" stroke-dasharray="4 5"/>' +
+      '<text x="' + (W - padR - 2) + '" y="' + (avgY - 7).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--ochart-axis, #5f6f82)" stroke="var(--ocard)" stroke-width="3" paint-order="stroke">均值 ' + avg.toFixed(1) + " 起</text>";
 
     box.innerHTML =
       '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="告警趋势折线图">' +
         "<defs><linearGradient id=\"oGradT\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">" +
-          '<stop offset="0%" stop-color="#2f6bff" stop-opacity=".16"/>' +
-          '<stop offset="100%" stop-color="#2f6bff" stop-opacity="0"/>' +
+          '<stop offset="0%" stop-color="var(--oblue-line, #2f6bff)" stop-opacity=".16"/>' +
+          '<stop offset="100%" stop-color="var(--oblue-line, #2f6bff)" stop-opacity="0"/>' +
         "</linearGradient></defs>" +
         grid + avgLine +
         '<path d="' + area + '" fill="url(#oGradT)"/>' +
-        '<path d="' + line + '" fill="none" stroke="#2f6bff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+        '<path d="' + line + '" fill="none" stroke="var(--oblue-line, #2f6bff)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
         pts.map(function (p) {
-          return '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="2.6" fill="#fff" stroke="#2f6bff" stroke-width="1.8"/>';
+          return '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="2.6" fill="var(--ocard)" stroke="var(--oblue-line, #2f6bff)" stroke-width="1.8"/>';
         }).join("") +
         labels + xl +
       "</svg>";
@@ -766,34 +922,6 @@
     $("#oTrendSum").textContent = state.range === "today"
       ? "近 24 小时 " + total + " 起 · 今日已处置 " + ackedToday + " / " + todayN
       : "近 7 天 " + total + " 起";
-  }
-
-  function drawImu() {
-    var cv = $("#oImuCanvas");
-    if (!cv) return;
-    var dpr = window.devicePixelRatio || 1;
-    var w = cv.clientWidth || 500, h = cv.clientHeight || 150;
-    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    var ctx = cv.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, w, h);
-    var padL = 26, padR = 8, padT = 8, padB = 18;
-    ctx.strokeStyle = "#eef1f6"; ctx.lineWidth = 1;
-    for (var i = 0; i <= 4; i++) {
-      var y = padT + (h - padT - padB) * i / 4;
-      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
-    }
-    ctx.fillStyle = "#5f6f82"; ctx.font = "10px 'Microsoft YaHei', sans-serif";
-    ctx.textAlign = "right";
-    ["3", "2", "1", "0"].forEach(function (t, i) {
-      var y = padT + (h - padT - padB) * i / 4;
-      ctx.fillText(t, padL - 7, y + 3.5);
-    });
-    ctx.textAlign = "center";
-    for (var s = 0; s <= 5; s++) {
-      var x = padL + (w - padL - padR) * s / 5;
-      ctx.fillText(s * 2 + "s", x, h - 5);
-    }
   }
 
   function drawSignal() {
@@ -856,25 +984,36 @@
     drawLine("crowd", "#64748b", 1.4);
   }
 
-  /* ---------- 视频上传 / 接入 ---------- */
+  /* ---------- 视频回放 ---------- */
   function ensureUploadPage() {
     if (state.upBuilt) return;
     state.upBuilt = true;
     $("#oPageUpload").innerHTML =
       '<div class="o-page-head">' +
-        "<div><h1>视频上传 / 接入</h1><p>上传视频接入判定链路 · 配额与记录来自服务端（/api/v1/upload/items）</p></div>" +
+        "<div><h1>视频回放</h1><p>上传视频、回放画面与逐帧判定 · 记录来自 /api/v1/upload/items</p></div>" +
         '<div class="o-page-actions">' +
           '<button type="button" class="o-btn" id="oUpRefresh">' + ICON.refresh + "刷新列表</button>" +
           '<button type="button" class="o-btn primary" id="oUpOpen">' + ICON.cloudUp + "上传视频</button>" +
         "</div>" +
       "</div>" +
+      '<div id="oPlaybackWorkspaceSlot" class="o-playback-slot"></div>' +
       '<div class="o-up-grid">' +
-        '<section class="o-card o-up-list">' +
-          '<div class="o-card-head"><div><h2>上传记录</h2><p id="oUpSub">—</p></div>' +
-            '<div class="o-head-right"><span class="o-cloud-chip ok" id="oUpQuotaChip">—</span></div></div>' +
-          '<div class="o-up-head"><span>文件</span><span>状态</span><span>告警</span><span>接收时间</span><span style="text-align:right">操作</span></div>' +
-          '<div class="o-rows" id="oUpRows" style="max-height:430px"></div>' +
-        "</section>" +
+        '<div class="o-up-stack">' +
+          '<section class="o-card o-dropcard">' +
+            '<div class="o-drop" id="oUpDrop">' +
+              '<span class="o-drop-ico">' + ICON.cloudUp + "</span>" +
+              '<div class="o-drop-main"><b>把视频拖到这里，直接进判定链路</b>' +
+                "<span>MP4 / MOV · 单文件 ≤ 200 MB · 时长 4–600 秒 · 选好视频即可上传</span></div>" +
+              '<button type="button" class="o-btn primary" id="oUpPick">选择视频</button>' +
+            "</div>" +
+          "</section>" +
+          '<section class="o-card o-up-list">' +
+            '<div class="o-card-head"><div><h2>上传记录</h2><p id="oUpSub">—</p></div>' +
+              '<div class="o-head-right"><span class="o-cloud-chip ok" id="oUpQuotaChip">—</span></div></div>' +
+            '<div class="o-up-head"><span>文件</span><span>状态</span><span>告警</span><span>接收时间</span><span style="text-align:right">操作</span></div>' +
+            '<div class="o-rows" id="oUpRows" style="max-height:430px"></div>' +
+          "</section>" +
+        "</div>" +
         '<div class="o-up-side">' +
           '<section class="o-card">' +
             '<div class="o-card-head"><div><h2>接入概况</h2><p>来自 /api/v1/camera/sources 与 /api/v1/health</p></div></div>' +
@@ -893,6 +1032,7 @@
             '<ul class="o-note-list">' +
               "<li>单文件 ≤ 200 MB · 时长 4–600 秒</li>" +
               "<li>配额 2 GB / 20 件 · 记录保留 24 小时</li>" +
+              "<li>无需填写设备 / 楼层 / 门区，服务端自动归档（设备记为 UPLOAD-AUTO）</li>" +
               "<li>处理链路：服务端抽帧 + 视觉判定，结论标注「用户上传 · 非取证」</li>" +
               "<li>上传记录到期自动清理，演示环境不发送真实通知</li>" +
             "</ul>" +
@@ -900,12 +1040,49 @@
         "</div>" +
       "</div>";
 
-    $("#oUpOpen").addEventListener("click", function () {
-      var btn = document.getElementById("uploadBtn");
-      if (btn) btn.click();
-      else toast("上传入口未加载");
-    });
+    $("#oUpOpen").addEventListener("click", openUploadPanel);
     $("#oUpRefresh").addEventListener("click", function () { refreshAll(); });
+
+    // 拖拽接入：拖进来的文件直接塞进原上传面板的 file input，复用既有校验与提交逻辑
+    var drop = $("#oUpDrop");
+    function openPanel() { openUploadPanel(); }
+    function feedFile(file) {
+      openPanel();
+      var input = document.getElementById("upFile");
+      if (!input || typeof DataTransfer === "undefined") return false;
+      try {
+        var dt = new DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+    $("#oUpPick").addEventListener("click", openPanel);
+    ["dragenter", "dragover"].forEach(function (ev) {
+      drop.addEventListener(ev, function (e) {
+        e.preventDefault();
+        drop.classList.add("over");
+      });
+    });
+    ["dragleave", "dragend"].forEach(function (ev) {
+      drop.addEventListener(ev, function () { drop.classList.remove("over"); });
+    });
+    drop.addEventListener("drop", function (e) {
+      e.preventDefault();
+      drop.classList.remove("over");
+      var files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      var file = files[0];
+      if (file.type && file.type.indexOf("video/") !== 0) {
+        toast("只支持视频文件（MP4 / MOV）");
+        return;
+      }
+      if (!feedFile(file)) toast("没能自动载入文件，请在弹窗里手动选择");
+      else toast("已载入 " + file.name);
+    });
   }
 
   function renderUpload() {
@@ -952,7 +1129,7 @@
           camBtn.addEventListener("click", function () {
             var sid = camBtn.getAttribute("data-up-cam");
             var src = state.sources.filter(function (s) { return s.source_id === sid; })[0];
-            if (src) openLive(src.source_id);
+            if (src) openPlayback(src.source_id);
             else toast("该记录的画面源已过期或未加载");
           });
         }
@@ -1004,6 +1181,8 @@
         '<div class="o-page-actions">' +
           '<button type="button" class="o-btn" id="oAlRefresh">' + ICON.refresh + "刷新</button>" +
           '<button type="button" class="o-btn" id="oAlExport">' + ICON.download + "导出明细</button>" +
+          '<button type="button" class="o-btn danger" id="oAlBulkDelete" disabled>删除选中</button>' +
+          '<button type="button" class="o-btn danger" id="oAlClear">清空全部</button>' +
         "</div>" +
       "</div>" +
       '<div class="o-al-bar">' +
@@ -1025,7 +1204,7 @@
         '<section class="o-card o-al-list">' +
           '<div class="o-card-head"><div><h2>告警记录</h2><p id="oAlSub">—</p></div>' +
             '<div class="o-head-right"><span class="o-schip" id="oAlCount">0 条</span></div></div>' +
-          '<div class="o-al-head"><span>事件</span><span>位置 / 设备</span><span>人数</span><span>置信度</span><span>触发时间</span><span>状态</span></div>' +
+          '<div class="o-al-head"><span class="o-al-check"><input type="checkbox" id="oAlSelectAll" aria-label="全选当前筛选结果"></span><span>事件</span><span>位置 / 设备</span><span>人数</span><span>置信度</span><span>触发时间</span><span>状态</span></div>' +
           '<div class="o-rows" id="oAlRows" style="max-height:592px"></div>' +
         "</section>" +
         '<section class="o-card o-al-detail">' +
@@ -1039,15 +1218,56 @@
       var b = e.target.closest("b[data-filter]");
       if (!b) return;
       state.alFilter = b.getAttribute("data-filter");
+      state.alChecked = {};
       $$("#oAlTabs b").forEach(function (x) { x.classList.toggle("on", x === b); });
       renderAlertsPage();
     });
     $("#oAlSearch").addEventListener("input", function () {
       state.alQuery = this.value.trim();
+      state.alChecked = {};
+      renderAlertsPage();
+    });
+    $("#oAlSelectAll").addEventListener("change", function () {
+      var rows = alertFiltered().slice(0, 100);
+      if (this.checked) rows.forEach(function (a) { state.alChecked[a.id] = true; });
+      else rows.forEach(function (a) { delete state.alChecked[a.id]; });
       renderAlertsPage();
     });
     $("#oAlRefresh").addEventListener("click", function () { refreshAll(); });
     $("#oAlExport").addEventListener("click", exportAlertsCsv);
+    $("#oAlClear").addEventListener("click", function () {
+      var btn = $("#oAlClear");
+      if (!state.alerts.length) { toast("没有可删除的告警记录"); return; }
+      armConfirm(btn, function () {
+        fetchJSON("/api/v1/alerts?status=all", { method: "DELETE" }).then(function (res) {
+          state.selAlert = null;
+          state.alChecked = {};
+          toast("已删除 " + ((res && res.deleted) || 0) + " 条告警记录");
+          refreshAll();
+        }).catch(function () {
+          toast("删除失败：接口不可用或没有权限");
+        });
+      });
+    });
+    $("#oAlBulkDelete").addEventListener("click", function () {
+      var btn = $("#oAlBulkDelete");
+      var ids = Object.keys(state.alChecked).map(Number).filter(function (id) { return isFinite(id); });
+      if (!ids.length) { toast("请先勾选要删除的告警"); return; }
+      armConfirm(btn, function () {
+        fetchJSON("/api/v1/alerts/bulk-delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ ids: ids })
+        }).then(function (res) {
+          state.alChecked = {};
+          state.selAlert = null;
+          toast("已删除选中的 " + ((res && res.deleted) || 0) + " 条告警");
+          refreshAll();
+        }).catch(function () {
+          toast("批量删除失败：接口不可用或没有权限");
+        });
+      });
+    });
   }
 
   function alertFiltered() {
@@ -1056,7 +1276,7 @@
       if (state.alFilter !== "all" && a.status !== state.alFilter) return false;
       if (!q) return true;
       var hay = [
-        EVT_LABEL[a.event_type] || a.event_type || "",
+        alertLabel(a),
         a.location || "", a.device_id || "", String(a.id),
         (a.reason || []).join(" ")
       ].join(" ").toLowerCase();
@@ -1091,8 +1311,11 @@
     } else {
       $("#oAlRows").innerHTML = rows.slice(0, 100).map(function (a) {
         var u = a.urgency == null ? 0 : Number(a.urgency);
+        var checked = !!state.alChecked[a.id];
         return '<div class="o-al-row' + (a.id === state.selAlert ? " selected" : "") + '" data-al="' + a.id + '">' +
-          '<div class="o-al-ev">' + esc(EVT_LABEL[a.event_type] || a.event_type || "未知事件") + "</div>" +
+          '<label class="o-al-check"><input type="checkbox" data-al-check="' + a.id + '"' +
+            (checked ? " checked" : "") + ' aria-label="选择告警 #' + a.id + '"></label>' +
+          '<div class="o-al-ev">' + esc(alertLabel(a)) + "</div>" +
           '<div class="o-al-loc">' + esc(a.location || "位置未知") + "<small>" + esc(a.device_id || "") + "</small></div>" +
           "<div>" + (a.people_count == null ? "—" : a.people_count) + " 人</div>" +
           "<div>" + Math.round((a.confidence || 0) * 100) + "%</div>" +
@@ -1106,9 +1329,36 @@
           state.selAlert = Number(row.getAttribute("data-al"));
           renderAlertsPage();
         });
+        var wrap = row.querySelector(".o-al-check");
+        var cb = row.querySelector("[data-al-check]");
+        if (wrap) wrap.addEventListener("click", function (e) { e.stopPropagation(); });
+        if (cb) {
+          cb.addEventListener("change", function () {
+            var id = Number(cb.getAttribute("data-al-check"));
+            if (cb.checked) state.alChecked[id] = true;
+            else delete state.alChecked[id];
+            syncAlertSelection();
+          });
+        }
       });
     }
+    syncAlertSelection();
     renderAlertDetail(sel);
+  }
+
+  function syncAlertSelection() {
+    var rows = alertFiltered().slice(0, 100);
+    var checked = rows.filter(function (a) { return !!state.alChecked[a.id]; }).length;
+    var bulk = $("#oAlBulkDelete");
+    if (bulk) {
+      bulk.disabled = checked === 0;
+      bulk.textContent = checked ? "删除选中 (" + checked + ")" : "删除选中";
+    }
+    var all = $("#oAlSelectAll");
+    if (all) {
+      all.checked = rows.length > 0 && checked === rows.length;
+      all.indeterminate = checked > 0 && checked < rows.length;
+    }
   }
 
   function matchSource(item) {
@@ -1157,7 +1407,7 @@
 
     var timeline =
       '<div class="o-tl-row"><div class="o-tl-rail"><span class="o-tl-dot red"></span><span class="o-tl-line"></span></div>' +
-        '<div class="o-tl-body"><b>告警触发</b> ' + fmtDT(a.ts) + "<small>" + esc(EVT_LABEL[a.event_type] || a.event_type || "未知事件") + " · " + esc(a.location || "位置未知") + "</small></div></div>" +
+        '<div class="o-tl-body"><b>告警触发</b> ' + fmtDT(a.ts) + "<small>" + esc(alertLabel(a)) + " · " + esc(a.location || "位置未知") + "</small></div></div>" +
       '<div class="o-tl-row"><div class="o-tl-rail"><span class="o-tl-dot ' + (a.ack_ts ? "green" : "") + '"></span></div>' +
         '<div class="o-tl-body"><b>' + (a.ack_ts ? "确认处置" : "等待确认") + "</b> " +
         (a.ack_ts ? fmtDT(a.ack_ts) : "—") + "<small>" + (a.ack_ts ? "处置人：值班员（演示）" : "待值班员复核处置") + "</small></div></div>";
@@ -1166,14 +1416,14 @@
       ? '<button type="button" class="o-btn primary" id="oAlAck">' + ICON.check + "确认处置</button>"
       : '<button type="button" class="o-btn" disabled>' + ICON.check + "已处置</button>") +
       '<button type="button" class="o-btn" id="oAlCam">' + ICON.monitor + "查看画面</button>" +
-      '<button type="button" class="o-link" id="oAlFalse" style="margin-left:auto">误报归档</button>';
+      '<button type="button" class="o-link danger" id="oAlDelete" style="margin-left:auto">删除记录</button>';
 
     box.innerHTML =
       '<div class="o-al-dt-top"><div><div class="o-al-dt-title">' +
-        esc(EVT_LABEL[a.event_type] || a.event_type || "未知事件") + " · " + esc(a.location || "位置未知") +
+        esc(alertLabel(a)) + " · " + esc(a.location || "位置未知") +
         "</div><div class=\"o-al-dt-sub\">#" + a.id + " · " + esc(a.device_id || "—") + " · " + fmtDT(a.ts) +
         (a.trapped ? " · 有人被困" : "") + "</div></div></div>" +
-      '<div class="o-ev" id="oAlEv">' +
+      '<div class="o-ev' + (url ? "" : " empty") + '" id="oAlEv">' +
         (url
           ? '<img src="' + url + '" alt="告警证据帧">'
           : '<div class="o-ev-ph">该告警无对应画面源<br>（画面源未覆盖此设备 / 时段，或已过期）</div>') +
@@ -1195,7 +1445,9 @@
     var img = box.querySelector(".o-ev img");
     if (img) {
       img.addEventListener("error", function () {
-        box.querySelector(".o-ev").innerHTML =
+        var evBox = box.querySelector(".o-ev");
+        evBox.classList.add("empty");
+        evBox.innerHTML =
           '<div class="o-ev-ph">证据帧加载失败（画面源可能已过期）</div>';
       });
     }
@@ -1218,14 +1470,26 @@
     if (camBtn) {
       camBtn.addEventListener("click", function () {
         var src = matchSource(a);
-        if (src) openLive(src.source_id);
+        if (src) openPlayback(src.source_id);
+        else if (a.device_id && a.device_id === liveDeviceId()) openLivePage();
         else toast("该告警无对应画面源");
       });
     }
-    var falseBtn = $("#oAlFalse");
-    if (falseBtn) {
-      falseBtn.addEventListener("click", function () {
-        $("#oAlMsg").textContent = "演示环境未接入归档流程（无该接口）· 暂不归档";
+    var deleteBtn = $("#oAlDelete");
+    if (deleteBtn) {
+      deleteBtn.addEventListener("click", function () {
+        armConfirm(deleteBtn, function () {
+          fetchJSON("/api/v1/alerts/" + a.id, { method: "DELETE" }).then(function () {
+            state.selAlert = null;
+            delete state.alChecked[a.id];
+            toast("已删除告警 #" + a.id);
+            refreshAll();
+          }).catch(function (e) {
+            var msg = String(e && e.message || "");
+            toast(/404/.test(msg) ? "该告警已被删除" : "删除失败（接口异常）");
+            refreshAll();
+          });
+        });
       });
     }
   }
@@ -1263,12 +1527,6 @@
           '<div class="o-card-head"><div><h2>响应时长分布</h2><p>触发到确认处置（仅已处置样本）</p></div></div>' +
           '<div class="o-hist-body" id="oAnHistBox"></div>' +
           '<div class="o-an-foot" id="oAnHistFoot">—</div>' +
-        "</section>" +
-        '<section class="o-card o-an-abl">' +
-          '<div class="o-card-head"><div><h2>双通道消融实验</h2><p>视觉 + IMU 与视觉单通道对照</p></div>' +
-            '<div class="o-head-right"><span class="o-cloud-chip warn">暂无数据</span></div></div>' +
-          '<div class="o-abl-body"><div class="o-abl-empty"><b>离线评测产物未接入看板接口</b>' +
-            "<span>results/ 下的消融评测为离线产物，服务端暂无查询接口。<br>接入后在此展示双通道与单通道对照，不在此编造指标。</span></div></div>" +
         "</section>" +
       "</div>";
 
@@ -1343,27 +1601,27 @@
       for (var g = 0; g <= lignes; g++) {
         var vv = g * tickStep;
         var y = padT + innerH - innerH * g / lignes;
-        grid += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="#eef1f6" stroke-width="1"/>';
-        labels += '<text x="' + (padL - 8) + '" y="' + (y + 4) + '" text-anchor="end" font-size="10.5" fill="#5f6f82">' + vv + "</text>";
+        grid += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="var(--ochart-grid, #eef1f6)" stroke-width="1"/>';
+        labels += '<text x="' + (padL - 8) + '" y="' + (y + 4) + '" text-anchor="end" font-size="10.5" fill="var(--ochart-axis, #5f6f82)">' + vv + "</text>";
       }
       var every = days > 14 ? 5 : 1;
       var xl = "";
       buckets.forEach(function (b, i) {
         if (i % every === 0 || i === buckets.length - 1) {
-          xl += '<text x="' + (padL + i * stepX).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="10.5" fill="#5f6f82">' + b.label + "</text>";
+          xl += '<text x="' + (padL + i * stepX).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle" font-size="10.5" fill="var(--ochart-axis, #5f6f82)">' + b.label + "</text>";
         }
       });
       box.innerHTML =
         '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="每日告警趋势">' +
           "<defs><linearGradient id=\"oGradA\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">" +
-            '<stop offset="0%" stop-color="#2f6bff" stop-opacity=".14"/>' +
-            '<stop offset="100%" stop-color="#2f6bff" stop-opacity="0"/>' +
+            '<stop offset="0%" stop-color="var(--oblue-line, #2f6bff)" stop-opacity=".14"/>' +
+            '<stop offset="100%" stop-color="var(--oblue-line, #2f6bff)" stop-opacity="0"/>' +
           "</linearGradient></defs>" +
           grid +
           '<path d="' + area + '" fill="url(#oGradA)"/>' +
-          '<path d="' + line + '" fill="none" stroke="#2f6bff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
+          '<path d="' + line + '" fill="none" stroke="var(--oblue-line, #2f6bff)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>' +
           pts.map(function (p) {
-            return '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="2.6" fill="#fff" stroke="#2f6bff" stroke-width="1.8"/>';
+            return '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="2.6" fill="var(--ocard)" stroke="var(--oblue-line, #2f6bff)" stroke-width="1.8"/>';
           }).join("") + labels + xl +
         "</svg>";
       $("#oAnPeak").textContent = peakB.n ? peakB.label + " · " + peakB.n + " 起" : "暂无告警";
@@ -1376,11 +1634,11 @@
 
   function renderDonut(al) {
     var defs = [
-      ["trapped", "人员被困", "#b42318"],
-      ["faint", "有人倒地", "#d97706"],
-      ["estop", "电梯急停", "#2f6bff"],
-      ["pry", "扒门求助", "#7c3aed"],
-      ["normal", "正常乘梯", "#64748b"],
+      ["trapped", "人员被困", "#e5484d"],
+      ["faint", "有人倒地", "#f0a04b"],
+      ["estop", "电梯急停", "#5f8dff"],
+      ["pry", "扒门求助", "#a78bfa"],
+      ["normal", "正常乘梯", "#7c8ea6"],
       ["other", "其他", "#94a3b8"]
     ];
     var counts = {};
@@ -1392,7 +1650,7 @@
     var r = 52, cx = 66, cy = 66, C = 2 * Math.PI * r;
     var segs = "", acc = 0;
     if (!total) {
-      segs = '<circle cx="66" cy="66" r="52" fill="none" stroke="#e8ecf2" stroke-width="18"/>';
+      segs = '<circle cx="66" cy="66" r="52" fill="none" stroke="var(--oline-2, #e8ecf2)" stroke-width="18"/>';
     } else {
       defs.forEach(function (d) {
         var n = counts[d[0]] || 0;
@@ -1406,8 +1664,8 @@
     }
     $("#oAnDonut").innerHTML =
       '<svg viewBox="0 0 132 132" role="img" aria-label="事件类型构成环形图">' + segs +
-        '<text x="66" y="61" text-anchor="middle" font-size="22" font-weight="700" fill="#1a2430">' + total + "</text>" +
-        '<text x="66" y="79" text-anchor="middle" font-size="10.5" fill="#5f6f82">起告警</text>' +
+        '<text x="66" y="61" text-anchor="middle" font-size="22" font-weight="700" fill="var(--otext, #1a2430)">' + total + "</text>" +
+        '<text x="66" y="79" text-anchor="middle" font-size="10.5" fill="var(--omuted, #5f6f82)">起告警</text>' +
       "</svg>";
     var legend = defs.filter(function (d) { return (counts[d[0]] || 0) > 0; }).map(function (d) {
       var n = counts[d[0]] || 0;
@@ -1415,7 +1673,7 @@
         '<span class="o-lg-name">' + d[1] + "</span><b>" + n + "</b><small>" +
         (total ? Math.round(n / total * 100) : 0) + "%</small></div>";
     }).join("");
-    $("#oAnLegend").innerHTML = legend || '<div class="o-legend-row" style="color:#5f6f82">暂无告警样本</div>';
+    $("#oAnLegend").innerHTML = legend || '<div class="o-legend-row" style="color:var(--omuted)">暂无告警样本</div>';
   }
 
   function renderHist(al) {
@@ -1443,13 +1701,13 @@
       var h = max ? n / max * innerH : 0;
       var y = padT + innerH - h;
       bars += '<rect x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + h.toFixed(1) +
-        '" rx="4" fill="' + (n ? "#2f6bff" : "#e8ecf2") + '"/>' +
-        '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (y - 5).toFixed(1) + '" text-anchor="middle" font-size="10.5" fill="#5c6b7f">' + n + "</text>";
-      xl += '<text x="' + (padL + slot * i + slot / 2).toFixed(1) + '" y="' + (H - 7) + '" text-anchor="middle" font-size="10.5" fill="#5f6f82">' + names[i] + "</text>";
+        '" rx="4" fill="' + (n ? "var(--oblue-line, #2f6bff)" : "var(--oline-2, #e8ecf2)") + '"/>' +
+        '<text x="' + (x + bw / 2).toFixed(1) + '" y="' + (y - 5).toFixed(1) + '" text-anchor="middle" font-size="10.5" fill="var(--osub, #5c6b7f)">' + n + "</text>";
+      xl += '<text x="' + (padL + slot * i + slot / 2).toFixed(1) + '" y="' + (H - 7) + '" text-anchor="middle" font-size="10.5" fill="var(--ochart-axis, #5f6f82)">' + names[i] + "</text>";
     });
     box.innerHTML =
       '<svg viewBox="0 0 ' + W + " " + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="响应时长分布柱状图">' +
-        '<line x1="' + padL + '" y1="' + (padT + innerH) + '" x2="' + (W - padR) + '" y2="' + (padT + innerH) + '" stroke="#eef1f6" stroke-width="1"/>' +
+        '<line x1="' + padL + '" y1="' + (padT + innerH) + '" x2="' + (W - padR) + '" y2="' + (padT + innerH) + '" stroke="var(--ochart-grid, #eef1f6)" stroke-width="1"/>' +
         bars + xl +
       "</svg>";
     if (!durations.length) {
@@ -1478,26 +1736,20 @@
       '<div class="o-kpis">' +
         kpiHtml("oDvK1", "接入设备", "blue", ICON.elevator) +
         kpiHtml("oDvK2", "在线设备", "green", ICON.wifi) +
-        kpiHtml("oDvK3", "离线设备", "amber", ICON.alertT) +
-        kpiHtml("oDvK4", "视频源", "blue", ICON.monitor) +
+        kpiHtml("oDvK3", "实时画面", "amber", ICON.monitor) +
+        kpiHtml("oDvK4", "回放源", "blue", ICON.monitor) +
       "</div>" +
       '<div class="o-dv-grid">' +
         '<section class="o-card o-dv-table">' +
           '<div class="o-card-head"><div><h2>设备接入</h2><p id="oDvSub">全部电梯设备 · 共 — 台</p></div>' +
             '<div class="o-head-right"><span class="o-cloud-chip ok" id="oDvOn">—</span></div></div>' +
-          '<div class="o-dv-head"><span>设备</span><span>状态</span><span>模型版本</span><span>最后心跳</span><span style="text-align:right">操作</span></div>' +
+          '<div class="o-dv-head"><span>设备</span><span>状态</span><span>模型版本</span><span>最后画面</span><span style="text-align:right">操作</span></div>' +
           '<div class="o-rows" id="oDvRows"></div>' +
         "</section>" +
         '<div class="o-dv-side">' +
           '<section class="o-card">' +
             '<div class="o-card-head"><div><h2>云资源与环境</h2><p>服务端实际运行形态</p></div></div>' +
             '<div class="o-kv" id="oDvEnv"></div>' +
-          "</section>" +
-          '<section class="o-card">' +
-            '<div class="o-card-head"><div><h2>系统架构与云边链路</h2><p>边缘 → 云端 → 存储 → 看板</p></div>' +
-              '<div class="o-head-right"><span class="o-cloud-chip warn" id="oDvChain">检测中</span></div></div>' +
-            '<div class="o-cloud-flow" id="oDvFlow"></div>' +
-            '<div class="o-cloud-foot" id="oDvFlowFoot">—</div>' +
           "</section>" +
         "</div>" +
       "</div>";
@@ -1508,7 +1760,7 @@
 
   function exportDevicesCsv() {
     try {
-      var head = ["device_id", "在线", "模型版本", "最后心跳"];
+      var head = ["device_id", "在线", "模型版本", "最后画面"];
       var rows = state.devices.map(function (d) {
         return [d.device_id, d.online ? "在线" : "离线", d.model_version || "",
           fmtDT(new Date(Number(d.last_seen)))];
@@ -1531,26 +1783,34 @@
     $("#oDvOn").textContent = on + " / " + total + " 在线";
     $("#oDvOn").className = "o-cloud-chip " + (on > 0 ? "ok" : "warn");
 
+    var liveState = (state.camLive && state.camLive.state) || "DISABLED";
+    var liveOn = liveState === "LIVE";
+    var liveDev = (state.camLive && state.camLive.device_id) || liveDeviceId();
     $("#oDvK1V").innerHTML = total + " <small>台</small>";
-    $("#oDvK1F").textContent = "服务端注册设备";
+    $("#oDvK1F").textContent = "接入实时摄像头的设备";
     $("#oDvK2V").innerHTML = on + " <small>台</small>";
-    $("#oDvK2F").innerHTML = '<span class="' + (on ? "ok" : "bad") + '">' + (on ? "心跳正常" : "当前无在线设备") + "</span>";
-    $("#oDvK3V").innerHTML = (total - on) + " <small>台</small>";
-    $("#oDvK3F").textContent = "近 5 分钟无心跳";
+    $("#oDvK2F").innerHTML = '<span class="' + (on ? "ok" : "bad") + '">' + (on ? "实时画面在线" : "暂无实时画面") + "</span>";
+    $("#oDvK3V").innerHTML = liveOn ? "在线" : "未接入";
+    $("#oDvK3F").textContent = liveOn ? "本机摄像头 LIVE" : "未连接摄像头，不展示设备";
     $("#oDvK4V").innerHTML = state.sources.length + " <small>路</small>";
     $("#oDvK4F").textContent = "camera/sources 已登记";
 
     if (!devs.length) {
-      $("#oDvRows").innerHTML = '<div class="o-empty"><b>暂无设备</b>等待边缘设备注册上报</div>';
+      $("#oDvRows").innerHTML = '<div class="o-empty"><b>暂无设备</b>未接入实时摄像头；设备只按实时画面展示</div>';
     } else {
       $("#oDvRows").innerHTML = devs.map(function (d) {
-        var hasSrc = state.sources.some(function (s) { return s.device_id === d.device_id; });
+        var liveCamera = liveOn && d.device_id === liveDev;
+        var hasSrc = liveCamera || state.sources.some(function (s) { return s.device_id === d.device_id; });
+        var nAlert = Number(d.alert_count == null ? 0 : d.alert_count);
+        var sub = (liveCamera ? "实时摄像头在线" : hasSrc ? "有回放画面源" : "无画面源") +
+          " · " + nAlert + " 条告警";
+        if (!hasSrc && nAlert === 0 && !d.online) sub = "空设备 · 无告警无画面，可用 clean_devices.py 清理";
         return '<div class="o-dv-row">' +
           '<div><div class="o-up-name" style="font-family:Consolas,monospace">' + esc(d.device_id || "—") + "</div>" +
-            '<div class="o-up-sub">' + (hasSrc ? "有画面源" : "无画面源") + "</div></div>" +
+            '<div class="o-up-sub">' + sub + "</div></div>" +
           '<div><span class="o-dchip ' + (d.online ? "on" : "off") + '">' + (d.online ? "在线" : "离线") + "</span></div>" +
-          '<div class="o-mono" style="color:#5c6b7f">' + esc(d.model_version || "—") + "</div>" +
-          "<div style=\"font-size:11.5px;color:#5c6b7f\">" + fmtDTShort(d.last_seen) + "</div>" +
+          '<div class="o-mono" style="color:var(--omuted)">' + esc(d.model_version || "—") + "</div>" +
+          "<div style=\"font-size:11.5px;color:var(--omuted)\">" + fmtDTShort(d.last_seen) + "</div>" +
           '<div style="text-align:right"><button type="button" class="o-link" data-dv-cam="' + esc(d.device_id || "") + '">查看画面</button></div>' +
         "</div>";
       }).join("");
@@ -1560,7 +1820,8 @@
         btn.addEventListener("click", function () {
           var dev = btn.getAttribute("data-dv-cam");
           var src = state.sources.filter(function (s) { return s.device_id === dev; })[0];
-          if (src) openLive(src.source_id);
+          if (src) openPlayback(src.source_id);
+          else if (dev === liveDeviceId()) openLivePage();
           else toast("该设备暂无画面源");
         });
       });
@@ -1573,33 +1834,16 @@
       '<div class="o-kv-row"><span>部署形态</span><b>本地演示环境</b></div>' +
       '<div class="o-kv-row"><span>数据库</span><b>' + esc(dbTxt) + "</b></div>" +
       '<div class="o-kv-row"><span>缓存</span><b>' + esc(cacheTxt) + "</b></div>" +
-      '<div class="o-kv-row"><span>视频源</span><b>' + state.sources.length + " 路</b></div>" +
+      '<div class="o-kv-row"><span>回放源</span><b>' + state.sources.length + " 路</b></div>" +
       '<div class="o-kv-row"><span>判定链路</span><b>视觉单通道 · IMU 未接入</b></div>' +
       '<div class="o-kv-row"><span>服务状态</span><b class="' + (h.degraded ? "warn" : "ok") + '">' + (h.degraded ? "降级运行" : "正常") + "</b></div>";
-
-    var nodes = [
-      [ICON.cpu, "边缘设备", total + " 台 · " + on + " 在线", on > 0 ? "ok" : "warn"],
-      [ICON.wifi, "HTTPS 上报", "接口正常", "ok"],
-      [ICON.cloud, "云端服务", "本地演示环境", "warn"],
-      [ICON.db, "数据存储", dbTxt + " · " + cacheTxt, h.degraded ? "warn" : "ok"]
-    ];
-    $("#oDvFlow").innerHTML = nodes.map(function (n, i) {
-      var node = '<div class="o-flow-node"><div class="o-node-ico">' + n[0] + "</div><b>" + n[1] +
-        '</b><small class="' + n[3] + '">' + n[2] + "</small></div>";
-      return i < nodes.length - 1 ? node + '<div class="o-flow-arrow">' + ICON.arrowR + "</div>" : node;
-    }).join("");
-    var chain = $("#oDvChain");
-    var degradedEnv = h.db_mode !== "rds" || h.cache_mode !== "redis";
-    chain.textContent = degradedEnv ? "兜底运行" : "全链路正常";
-    chain.className = "o-cloud-chip " + (degradedEnv ? "warn" : "ok");
-    $("#oDvFlowFoot").textContent = "数据库：" + (h.db_mode || "—") + " · 缓存：" + (h.cache_mode || "—") +
-      " · 视频源：" + (cam.sources == null ? state.sources.length : cam.sources) + " 路 · 最近同步 " + fmtHM(Date.now());
   }
 
   /* ---------- 查看画面 ---------- */
-  function openLive(sid) {
+  // 实时监控只接本地摄像头；上传视频一律进「视频回放」页。
+  function openPlayback(sid) {
     if (!sid) { toast("画面源未知"); return; }
-    go("live");
+    go("upload");
     setTimeout(function () {
       try {
         if (typeof window.camSwitch === "function") window.camSwitch(sid, false);
@@ -1608,6 +1852,10 @@
         toast("画面切换失败：" + e.message);
       }
     }, 0);
+  }
+  function openLivePage() { go("live"); }
+  function liveDeviceId() {
+    return (state.camLive && state.camLive.device_id) || "";
   }
 
   /* ---------- 数据刷新 ---------- */
@@ -1619,16 +1867,21 @@
       safe(fetchJSON("/api/v1/health")),
       safe(fetchJSON("/api/v1/camera/health")),
       safe(fetchJSON("/api/v1/upload/items")),
-      safe(fetchJSON("/api/v1/camera/sources"))
+      safe(fetchJSON("/api/v1/camera/sources")),
+      safe(fetchJSON("/api/v1/camera/live"))
     ]).then(function (res) {
       state.stats = res[0] || state.stats || {};
       state.alerts = (res[1] && res[1].items) || state.alerts || [];
-      state.devices = (res[2] && res[2].items) || state.devices || [];
+      // 设备页只保留在线设备：离线/正在连接的设备不展示。
+      state.devices = (((res[2] && res[2].items) || state.devices || [])).filter(function (d) {
+        return !!d.online;
+      });
       state.health = res[3] || state.health || {};
       state.cam = res[4] || state.cam || {};
       state.uploadErr = !res[5];
       state.upload = res[5] || state.upload || {};
       state.sources = (res[6] && res[6].items) || state.sources || [];
+      state.camLive = res[7] || state.camLive || {};
       renderAll();
     }).catch(function () {
       var up = $("#oOvUpdated");
@@ -1642,7 +1895,6 @@
     renderTrend();
     renderPending();
     renderDevices();
-    renderCloud();
     var up = $("#oOvUpdated");
     if (up) up.textContent = fmtHM(Date.now());
     if (state.page === "upload" && state.upBuilt) renderUpload();
@@ -1695,14 +1947,19 @@
       $("#oKPendingF").innerHTML = '<span class="bad">紧急 ' + byUrg[3] + "</span> · 告警 " + byUrg[2] + " · 关注 " + byUrg[1];
     }
 
-    $("#oKAckV").innerHTML = (avg == null ? "—" : Math.round(avg).toLocaleString("zh-CN")) + " <small>秒</small>";
+    // 13,498 秒 这种读数没人看得懂，按量级换成「3 小时 44 分」
+    var ackTxt;
+    if (avg == null) ackTxt = "—";
+    else if (avg < 60) ackTxt = Math.round(avg) + " <small>秒</small>";
+    else if (avg < 3600) ackTxt = Math.floor(avg / 60) + " <small>分 " + Math.round(avg % 60) + " 秒</small>";
+    else ackTxt = Math.floor(avg / 3600) + " <small>小时 " + Math.round(avg % 3600 / 60) + " 分</small>";
+    $("#oKAckV").innerHTML = ackTxt;
     $("#oKAckF").textContent = "已处置告警 · 触发到确认";
 
     $("#oKDevV").innerHTML = devOn + " <small>/ " + devAll + " 台</small>";
-    var off = Math.max(0, devAll - devOn);
-    $("#oKDevF").innerHTML = off > 0
-      ? '<span class="bad">' + off + " 台离线</span> · 需检查心跳"
-      : '<span class="ok">全部在线</span> · 近 5 分钟有心跳';
+    $("#oKDevF").innerHTML = devAll
+      ? '<span class="ok">实时摄像头在线</span> · 画面即在线'
+      : '<span class="bad">暂无实时画面</span> · 不展示离线设备';
   }
 
   function renderPending() {
@@ -1727,7 +1984,7 @@
         : '<span class="o-schip">已处置</span>';
       return '<div class="o-pend-row" data-alert="' + a.id + '">' + chip +
         '<div class="o-pr-main"><div class="o-pr-title">' +
-          esc(EVT_LABEL[a.event_type] || a.event_type || "未知事件") + " · " + esc(a.location || "位置未知") + " · " + esc(a.device_id || "") +
+          esc(alertLabel(a)) + " · " + esc(a.location || "位置未知") + " · " + esc(a.device_id || "") +
         '</div><div class="o-pr-meta">' + (a.people_count || 0) + " 人 · 置信度 " +
           Math.round((a.confidence || 0) * 100) + "% · " + fmtHM(a.ts) +
         '</div></div><div class="o-pr-side">' + status + ICON.chevR + "</div></div>";
@@ -1746,7 +2003,7 @@
     $("#oPgNum").textContent = ackedToday + " / " + today + " · " + pct + "%";
     $("#oPgBar").style.width = pct + "%";
     var avg = state.stats && state.stats.avg_ack_seconds;
-    $("#oPgAck").textContent = avg == null ? "—" : Math.round(avg).toLocaleString("zh-CN") + " 秒";
+    $("#oPgAck").textContent = avg == null ? "—" : fmtDurSec(avg);
     var ackedAll = state.alerts.filter(function (a) { return a.status === "acked"; }).length;
     $("#oPgDone").textContent = ackedAll + " 条";
   }
@@ -1774,41 +2031,16 @@
       strip.hidden = false;
       strip.style.background = "";
       strip.style.color = "";
-      strip.innerHTML = ICON.alertT + "<span>" + offCount + " 台设备离线 · 最近心跳 " + fmtHM(latest) +
+      strip.innerHTML = ICON.alertT + "<span>" + offCount + " 台设备无实时画面 · 最近画面 " + fmtHM(latest) +
         " · 请检查边缘网关网络与供电</span><span class=\"o-strip-tag\">需检查</span>";
     } else if (total > 0) {
       strip.hidden = false;
       strip.style.background = "var(--ogreen-bg)";
-      strip.style.color = "#14743b";
-      strip.innerHTML = ICON.checkC + "<span>全部设备在线 · 心跳正常</span>";
+      strip.style.color = "var(--ogreen)";
+      strip.innerHTML = ICON.checkC + "<span>实时摄像头在线 · 画面正常</span>";
     } else {
       strip.hidden = true;
     }
-  }
-
-  function renderCloud() {
-    var h = state.health || {}, s = state.stats || {}, cam = state.cam || {};
-    var degraded = h.db_mode !== "rds" || h.cache_mode !== "redis";
-    var chip = $("#oCloudChip");
-    chip.textContent = degraded ? "兜底运行" : "全链路正常";
-    chip.className = "o-cloud-chip " + (degraded ? "warn" : "ok");
-
-    var devOn = s.devices_online || 0, devAll = s.devices_total || state.devices.length || 0;
-    var dbTxt = h.db_mode === "rds" ? "华为云 RDS" : (h.db_mode === "sqlite" ? "SQLite 兜底" : (h.db_mode || "—"));
-    var cacheTxt = h.cache_mode === "redis" ? "华为云 Redis" : (h.cache_mode === "memory" ? "内存兜底" : (h.cache_mode || "—"));
-    var nodes = [
-      [ICON.cpu, "边缘感知", devAll + " 台设备 · " + devOn + " 在线", devOn > 0 ? "ok" : "warn"],
-      [ICON.uplink, "HTTPS 上报", "接口正常", "ok"],
-      [ICON.cloud, "云端服务", "本地演示环境", "warn"],
-      [ICON.db, "数据存储", dbTxt + " · " + cacheTxt, degraded ? "warn" : "ok"]
-    ];
-    $("#oCloudFlow").innerHTML = nodes.map(function (n, i) {
-      var node = '<div class="o-flow-node"><div class="o-node-ico">' + n[0] + "</div><b>" + n[1] +
-        '</b><small class="' + n[3] + '">' + n[2] + "</small></div>";
-      return i < nodes.length - 1 ? node + '<div class="o-flow-arrow">' + ICON.arrowR + "</div>" : node;
-    }).join("");
-    $("#oCloudFoot").textContent = "数据库：" + (h.db_mode || "—") + " · 缓存：" + (h.cache_mode || "—") +
-      " · 视频源：" + (cam.sources == null ? "—" : cam.sources + " 路") + " · 最近同步 " + fmtHM(Date.now());
   }
 
   /* ---------- 视觉事件 ---------- */
@@ -1824,18 +2056,31 @@
       });
       if (state.series.length > 900) state.series.shift();
     }
-    if (state.page === "live") renderJudge(v);
+    if (state.page === "live" || state.page === "upload") renderJudge(v);
   });
 
   /* ---------- 启动 ---------- */
-  buildShell();
-  go("overview");
-  refreshAll();
-  setInterval(refreshAll, 5000);
-  setInterval(function () {
-    var el = $("#oClock");
-    if (el) el.textContent = fmtDT(new Date());
-  }, 1000);
-  var clock = $("#oClock");
-  if (clock) clock.textContent = fmtDT(new Date());
+  window.__OPS_GO__ = go;
+  var booted = false;
+
+  function startApp() {
+    if (booted) return;
+    booted = true;
+    // 登录后才启动摄像头 / 视频引擎
+    if (typeof window.__OPS_START_MEDIA__ === "function") window.__OPS_START_MEDIA__();
+    buildShell();
+    go("overview");
+    refreshAll();
+    setInterval(refreshAll, 5000);
+    setInterval(function () {
+      var el = $("#oClock");
+      if (el) el.textContent = fmtDT(new Date());
+    }, 1000);
+    var clock = $("#oClock");
+    if (clock) clock.textContent = fmtDT(new Date());
+  }
+  window.__OPS_BOOT__ = startApp;
+
+  // 已登录则直接进入；未登录时由 auth.js 在登录成功后调用 __OPS_BOOT__。
+  if (!window.__OPS_AUTH__ || window.__OPS_AUTH__.isAuthenticated()) startApp();
 })();

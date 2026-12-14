@@ -94,6 +94,9 @@ class TestUploadJudge(unittest.TestCase):
         self.assertEqual(cfg.device_id, "ELEV-9F-009")
         self.assertEqual(cfg.location, "9F")
         self.assertTrue(cfg.demo_threshold)
+        # 上传件（离线、视觉单通道）倒地持续时长比实时短：视觉层已经投票确认过，
+        # 不缩短的话"最后几秒才倒下"的短片永远报不出来。
+        self.assertLessEqual(cfg.thresholds.fall_persist_sec, 2.0)
 
     def test_edge_alerts_include_vision_only_faint(self):
         faint = Decision(START, "ELEV-3F-001", False, 3, "3F", 1, "faint", 0.9, ["fall_prob=0.90 > 0.70"])

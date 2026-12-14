@@ -49,18 +49,23 @@ ASCEND_CHECKLIST = """\
 """
 
 
-def export_onnx(imgsz: int = 480, opset: int = 12) -> Path:
+def export_onnx(
+    imgsz: int = 480,
+    opset: int = 12,
+    weights: Optional[str] = None,
+    out: Optional[str] = None,
+) -> Path:
     from ultralytics import YOLO
 
     cfg = load_config()
-    weight = resolve_path(cfg.model.weights)
+    weight = resolve_path(weights) if weights else resolve_path(cfg.model.weights)
     if not weight.exists():
         MODEL_DIR.mkdir(parents=True, exist_ok=True)
-        weight = MODEL_DIR / "yolov8n-pose.pt"
+        weight = weight if weights else MODEL_DIR / "yolov8n-pose.pt"
     model = YOLO(str(weight))
     exported = model.export(format="onnx", imgsz=imgsz, opset=opset, simplify=False, dynamic=False)
     produced = Path(str(exported))
-    target = resolve_path(cfg.model.onnx)
+    target = resolve_path(out) if out else resolve_path(cfg.model.onnx)
     target.parent.mkdir(parents=True, exist_ok=True)
     if produced.resolve() != target.resolve():
         produced.replace(target)
@@ -166,13 +171,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--case", default="demo_trapped")
     parser.add_argument("--image", default=None,
                         help="用一张含人的真实照片做 parity（合成视频里 YOLO 检不到人，比对无意义）")
+    parser.add_argument("--weights", default=None,
+                        help="源权重 .pt（默认取配置的 model.weights；换模型时用，如 yolo26n-pose.pt）")
+    parser.add_argument("--out", default=None,
+                        help="输出 onnx 路径（默认取配置的 model.onnx）")
     args = parser.parse_args(argv)
 
     if args.ascend:
         print(ASCEND_CHECKLIST)
         return 0
     if args.export:
-        export_onnx(args.imgsz, args.opset)
+        export_onnx(args.imgsz, args.opset, args.weights, args.out)
     if args.verify:
         verify(args.case, args.frames, args.image)
     if not (args.export or args.verify):

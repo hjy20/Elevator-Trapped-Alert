@@ -17,7 +17,7 @@
 2. 「视频文件」选 `01_…` 或 `02_…`
 3. **「关键点文件」留空**——服务端按 sha256 认出这是内置素材，会自动配它自己的关键点真值
    （告警 `reason` 里会写 `kpts_source=demo_truth`）
-4. 设备编号填 `ELEV-4F-001`（不要用 `ELEV-DEMO-001`），楼层 `4F`，录制时间随便填个过去时刻
+4. 设备编号、楼层**都可以留空**（留空记为 `UPLOAD-AUTO` / 未知楼层；不校验格式，只要不填演示保留编号 `ELEV-DEMO-001`），录制时间随便填个过去时刻
 5. 点「上传并处理」，2~3 秒后弹窗显示「处理完成，产生 N 条告警」，关掉弹窗即可在左侧列表看到
 
 命令行等价写法：
@@ -25,7 +25,7 @@
 ```powershell
 python scripts\upload_with_kpts.py `
     --video "demo_upload\01_困人_两人被困.mp4" `
-    --device-id ELEV-4F-001 --location 4F --process
+    --location 4F --process
 ```
 
 ## 关于「一键删除」

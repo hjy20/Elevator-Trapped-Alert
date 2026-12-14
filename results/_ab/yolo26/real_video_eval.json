@@ -1,0 +1,47 @@
+{
+  "generated_at": "2026-12-11T22:29:13",
+  "backend": "onnx",
+  "data_source": "仓库内上传件（渲染场景 + 真实监控录屏），非现场实拍数据集",
+  "disclaimer": "样本量极小（2 段），指标只用于暴露问题，不构成准确率承诺。",
+  "model_benchmark": {
+    "model_ms_per_frame": 48.6,
+    "model_fps": 20.6
+  },
+  "cases": [
+    {
+      "case": "real_cam_portrait",
+      "source_kind": "real_camera_screen_recording",
+      "source_note": "真实电梯监控画面（手机录屏，竖屏 576x1280）：1F 开门，一名乘客进梯；约 1.2s 画面切换为人躺在轿厢地面并保持到片尾。画面含 App UI（头像/点赞/弹幕/水印），属于真实场景里的强干扰。",
+      "video": "data/raw/uploads/4af49986358088011b51a451914a90e1/source.mp4",
+      "frames": 143,
+      "duration_sec": 4.73,
+      "backend": "onnx",
+      "people_gt": 1,
+      "people_mae": 0.0,
+      "people_exact_ratio": 1.0,
+      "people_within1_ratio": 1.0,
+      "people_max_error": 0,
+      "people_mean_pred": 1.0,
+      "fall_gt_onset_sec": 1.2,
+      "fall_gt_positive_frames": 107,
+      "fall_pred_positive_frames": 42,
+      "fall_precision": 1.0,
+      "fall_recall": 0.393,
+      "fall_false_positive_rate": 0.0,
+      "fall_false_negative_rate": 0.607,
+      "fall_prob_peak": 0.9,
+      "fall_alarm_latency_sec": 2.17,
+      "keypoints_ok_ratio": 1.0,
+      "e2e_fps": 14.5
+    }
+  ],
+  "aggregate": {
+    "cases": 1,
+    "frames": 143,
+    "people_mae_mean": 0.0,
+    "people_within1_mean": 1.0,
+    "fall_precision_mean": 1.0,
+    "fall_recall_mean": 0.393,
+    "e2e_fps_mean": 14.5
+  }
+}

@@ -92,7 +92,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="两段式上传：视频 + 关键点侧车")
     parser.add_argument("--video", required=True)
     parser.add_argument("--kpts", required=True, help="关键点 JSONL（每行一帧 17 点）")
-    parser.add_argument("--device-id", default="ELEV-3F-001")
+    parser.add_argument("--device-id", default="",
+                        help="设备编号，可留空（服务端记为 UPLOAD-AUTO，不校验格式）")
     parser.add_argument("--start-ts-ms", type=int, default=0, help="录制起始时间（13 位毫秒），默认取现在")
     parser.add_argument("--location", default="")
     parser.add_argument("--name", default="")

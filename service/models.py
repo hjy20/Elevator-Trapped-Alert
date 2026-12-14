@@ -14,6 +14,12 @@ from pydantic import BaseModel, Field, field_validator
 EVENT_TYPES = ("normal", "estop", "trapped", "pry", "faint")
 
 
+class AlertIdsIn(BaseModel):
+    """批量删除告警的请求体。"""
+
+    ids: List[int] = Field(default_factory=list, description="要删除的告警 id 列表")
+
+
 class DecisionIn(BaseModel):
     ts: int = Field(..., description="毫秒时间戳")
     device_id: str = Field(..., min_length=1, description='例 "ELEV-DEMO-001"')

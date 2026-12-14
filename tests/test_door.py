@@ -71,6 +71,76 @@ class DoorCandidateTest(unittest.TestCase):
         frame = np.zeros((480, 640, 3), dtype=np.uint8)
         self.assertIsNone(door_svc.detect_candidate(frame, min_confidence=0.0))
 
+    def test_closed_door_band_detected(self):
+        import numpy as np
+
+        frame = np.full((480, 640, 3), 200, dtype=np.uint8)
+        frame[60:421, 200:441] = 35  # 暗色双开电梯门 + 门框上下边
+        roi = door_svc.detect_candidate(frame, min_confidence=0.0)
+        self.assertIsNotNone(roi)
+        self.assertAlmostEqual(roi.x1, 200 / 640.0, delta=0.03)
+        self.assertAlmostEqual(roi.x2, 440 / 640.0, delta=0.03)
+        self.assertLess(roi.y1, 0.25)
+        self.assertGreater(roi.y2, 0.75)
+
+    def test_tiny_roi_is_implausible(self):
+        tiny = door_svc.parse_roi("0.5176,0.462,0.5889,0.607,0.5532")
+        self.assertIsNotNone(tiny)
+        self.assertFalse(door_svc.plausible(tiny))
+        normal = door_svc.parse_roi("0.28,0.10,0.72,0.90,0.50")
+        self.assertTrue(door_svc.plausible(normal))
+
+    def test_consensus_requires_repeated_hits(self):
+        box = door_svc.parse_roi("0.28,0.10,0.72,0.90,0.50")
+        other = door_svc.parse_roi("0.05,0.20,0.25,0.95,0.15")
+        consensus = door_svc.DoorConsensus(window=8, min_hits=3)
+        self.assertIsNone(consensus.add(box))
+        self.assertIsNone(consensus.add(other))
+        self.assertIsNone(consensus.add(box))
+        accepted = consensus.add(box)
+        self.assertIsNotNone(accepted)
+        self.assertAlmostEqual(accepted.x1, box.x1, places=3)
+        self.assertGreaterEqual(accepted.confidence, 0.9)
+
+
+class RefineRoiTest(unittest.TestCase):
+    def test_snaps_to_strong_edges(self):
+        import numpy as np
+
+        frame = np.full((480, 640, 3), 100, dtype=np.uint8)
+        frame[:, 198:203] = 245
+        frame[:, 437:442] = 245
+        frame[98:103, :] = 245
+        frame[397:402, :] = 245
+        left, top, right, bottom = door_svc.refine_roi(frame, 0.34, 0.22, 0.72, 0.82)
+        self.assertAlmostEqual(left, 200 / 640.0, delta=0.012)
+        self.assertAlmostEqual(right, 440 / 640.0, delta=0.012)
+        self.assertAlmostEqual(top, 100 / 480.0, delta=0.015)
+        self.assertAlmostEqual(bottom, 400 / 480.0, delta=0.015)
+
+
+class PersonIsNotADoorTest(unittest.TestCase):
+    """站着的人＝两条竖直边界，是"自动门区识别"最像门的干扰源。"""
+
+    def test_candidate_covered_by_person_is_rejected(self):
+        roi = door_svc.parse_roi("0.30,0.10,0.60,0.90,0.45")
+        # 人体框几乎完全盖住门区候选 → 判为"这不是门"
+        self.assertTrue(
+            door_svc.covered_by_people(roi, [[280, 80, 360, 700]], 1000, 800)
+        )
+        self.assertFalse(
+            door_svc.covered_by_people(roi, [[830, 80, 120, 700]], 1000, 800)
+        )
+
+    def test_only_client_and_strict_auto_count_for_trap(self):
+        import service.upload_worker as worker
+
+        self.assertTrue(worker.roi_trusted_for_trap("client"))
+        self.assertTrue(worker.roi_trusted_for_trap(door_svc.SOURCE_AUTO))
+        # 未识别 / 兜底门区不能当判困硬门槛
+        self.assertFalse(worker.roi_trusted_for_trap(door_svc.SOURCE_UNIDENTIFIED))
+        self.assertFalse(worker.roi_trusted_for_trap("default"))
+
 
 class TrappedThresholdTest(unittest.TestCase):
     def _rows(self, door):

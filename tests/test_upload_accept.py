@@ -90,6 +90,23 @@ class TestUploadAccept(unittest.TestCase):
             _expect(400, "UP_BAD_DEVICE_ID", lambda: self._parse(**{"x-upload-device-id": "ELEV-DEMO-001"}))
         )
 
+    def test_device_id_blank_is_auto_filled(self):
+        """设备号留空不再报错：自动记为 UPLOAD-AUTO（未投入具体场景，不强迫按格式填）。"""
+        intent = self._parse(**{"x-upload-device-id": ""})
+        self.assertEqual(intent.device_id, up.parse_device_id(""))
+        self.assertEqual(intent.device_id, "UPLOAD-AUTO")
+
+    def test_device_id_accepts_free_form(self):
+        """任意可读名字都收：中文、空格、小写、下划线等，只做去控制字符 + 限长。"""
+        for raw in ("A栋1号梯", "elevator_2", "测试 电梯", "  ELEV-3F-001  "):
+            with self.subTest(raw=raw):
+                intent = self._parse(**{"x-upload-device-id": raw})
+                self.assertTrue(intent.device_id)
+                self.assertLessEqual(len(intent.device_id), 24)
+        self.assertEqual(up.parse_device_id("A栋1号梯"), "A栋1号梯")
+        self.assertEqual(up.parse_device_id("%E4%B8%AD%E6%96%87"), "中文")
+        self.assertEqual(up.parse_device_id("x" * 40), "x" * 24)
+
     def test_bad_timestamp(self):
         self.assertTrue(
             _expect(

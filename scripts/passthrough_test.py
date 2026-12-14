@@ -8,16 +8,32 @@ ack/stats/devices），覆盖与 scripts/smoke_test.py 完全一致的 11 项断
 用法：
   python scripts/passthrough_test.py            # 11 项服务端验收（等价 smoke_test 11/11）
   python scripts/passthrough_test.py --replay   # 回放直通（等价 play_case.py --no-video）
+
+注意：本脚本写入的是**独立的临时库**（%TEMP%/elevator_selftest.db），
+不再往正式库 elevator.db 里塞自检设备号——早期每次跑都新增一台
+``ELEV-PASS-<时间戳>``，攒到最后设备页出现了 20 多台空设备。
 """
 import argparse
 import json
+import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
+
+# 必须在 import service.main（进而 import service.config）之前设置：
+# 自检用临时库 + 固定设备号，正式库不再被自检污染。
+_SELFTEST_DB = Path(tempfile.gettempdir()) / "elevator_selftest.db"
+try:
+    _SELFTEST_DB.unlink()          # 每次从空库开始，断言不依赖历史数据
+except FileNotFoundError:
+    pass
+os.environ.setdefault("DB_MODE", "sqlite")      # 自检只打本地临时库，不碰 RDS
+os.environ.setdefault("DB_SQLITE_PATH", str(_SELFTEST_DB))
 
 import service.main as svc  # noqa: E402
 from service.models import DecisionIn  # noqa: E402
@@ -36,7 +52,7 @@ def _prepare() -> None:
 
 
 def run_smoke() -> None:
-    device = f"ELEV-PASS-{int(time.time())}"
+    device = "ELEV-PASS-TEST"      # 固定设备号：临时库每次重建，不必再用时间戳区分
 
     h = svc.health()
     check("健康检查返回 ok", h.get("status") == "ok", f"db={h.get('db_mode')} cache={h.get('cache_mode')}")
@@ -92,7 +108,7 @@ def run_replay() -> None:
 
     sent = created = deduped = failed = 0
     peak = 0
-    device = f"ELEV-REPLAY-{int(time.time())}"
+    device = "ELEV-REPLAY-TEST"    # 固定设备号（同上）
     for raw in items:
         item = dict(raw)
         item["ts"] = now + (item["ts"] - base)

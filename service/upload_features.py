@@ -17,10 +17,12 @@ import time
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from common.schema import PERSON_COUNT_MAX, VisionOut
 
+from . import door_action as door_action_svc
+from . import hand_stuck as hand_stuck_svc
 from .upload import (
     UploadTimeout,
     _atomic_write_text,
@@ -55,14 +57,35 @@ WIDE_MIN_AREA_RATIO = 0.02
 WIDE_MIN_HEIGHT_RATIO = 0.10
 WIDE_WINDOW_MS = 1500
 WIDE_MIN_HITS = 4
+# 形状塌缩证据（vision.geometry 的 shape_lying）：鱼眼俯视下躯干角判不出来的片子，
+# 靠"人压扁在画面里"来认。2 s 窗口里 2 次命中就够（采样 5 Hz，约 0.4 s）。
+SHAPE_MIN_HITS = 2
+# 紧急按钮：面板跨帧共识的最少命中帧、"够不到"需持续的时长
+BUTTON_PANEL_MIN_HITS = 4
+BUTTON_PANEL_SCAN_SAMPLES = 40
+BUTTON_PERSIST_MS = 1500
+# 门区自动识别沿用 `service.door.AUTO_MIN_CONFIDENCE`（0.90）。单帧 >=0.93 直接采纳，
+# 否则进跨帧共识。曾经把它放松到 0.62 想让"靠近门"在更多片子上可用，结果每段片子都能
+# 识别出一个"门"（其实是人的轮廓），而 door_approach 的抖动会误触发 door_open 旁证，
+# 把"困人"整体判成"门开着"。结论：门区要么人工标定，要么高置信自动识别；不许猜。
+DOOR_CANDIDATE_CONF = 0.90
 
 
 def _nms_pairs(pairs: List[Tuple[Any, Any]], iou_thr: float = 0.5) -> List[Tuple[Any, Any]]:
-    """按面积从大到小做一次 NMS，`pairs` 是 (box_xywh, keypoints) 列表。"""
+    """按面积从大到小做一次 NMS，`pairs` 是 (box_xywh, keypoints) 列表。
+
+    TTA 的三路（原图 / 1.6 倍中心放大 / 翻转）会把同一个人检出多次，而且不同缩放
+    出来的框大小差得多（躺姿尤其明显），IoU 常常落在 0.5 以下 —— 只按 IoU 去重会
+    留下"同一个人两条框"，看板就显示成 2 人。所以再加一条"小框基本落在大框里、且
+    中心几乎重合"的判据（IoM > 0.7 且中心距 < 0.25×小框对角线），这类必然是同一
+    个人的重复检测；两个真正并排的人中心不会这么近。
+    """
     ordered = sorted(pairs, key=lambda item: float(item[0][2]) * float(item[0][3]), reverse=True)
     kept: List[Tuple[Any, Any]] = []
     for box, kp in ordered:
         x, y, w, h = (float(v) for v in box[:4])
+        cx, cy = x + w / 2.0, y + h / 2.0
+        diag = (w * w + h * h) ** 0.5
         drop = False
         for kb, _ in kept:
             kx, ky, kw, kh = (float(v) for v in kb[:4])
@@ -71,6 +94,23 @@ def _nms_pairs(pairs: List[Tuple[Any, Any]], iou_thr: float = 0.5) -> List[Tuple
             inter = ix * iy
             union = w * h + kw * kh - inter
             if union > 0 and inter / union > iou_thr:
+                drop = True
+                break
+            small = min(w * h, kw * kh)
+            kdiag = (kw * kw + kh * kh) ** 0.5
+            center_dist = ((cx - (kx + kw / 2.0)) ** 2 + (cy - (ky + kh / 2.0)) ** 2) ** 0.5
+            if small > 0 and inter / small > 0.85:
+                # 小框几乎完全嵌套在大框里 —— TTA 放大路裁出来的半身/局部框，
+                # 必然是同一个人（真人并排时框不会互相嵌套）。
+                drop = True
+                break
+            if (
+                small > 0
+                and inter / small > 0.7
+                and center_dist < 0.45 * min(diag, kdiag)
+            ):
+                # 高嵌套且中心较近：躺姿时 TTA 放大路会把下肢/上半身单独检出，
+                # 框比整个人小一号、中心偏 30~40% 对角线，这也必须是同一个人。
                 drop = True
                 break
         if not drop:
@@ -148,6 +188,7 @@ def _apply_lying_evidence(
     rows: List[VisionOut],
     lying_ts: List[int],
     wide_ts: Optional[List[int]] = None,
+    shape_ts: Optional[List[int]] = None,
     window_ms: int = LYING_WINDOW_MS,
     min_hits: int = LYING_MIN_HITS,
     prob: float = LYING_FALL_PROB,
@@ -156,19 +197,29 @@ def _apply_lying_evidence(
 
     横卧框（人躺着时框是横的）不依赖关键点，命中时同时把 keypoints_ok 置真，
     否则上层「关键点可用」这道闸会把证据整个丢掉。
+
+    ``shape_ts`` 是「身体在画面里被压扁」的形状证据（``vision.geometry`` 的
+    shape_lying）：鱼眼俯视机位下躯干角永远是 0~20°，膝/踝又常被画面裁掉，
+    这条证据是这类片子唯一能判出倒地的来源。命中时同样把 keypoints_ok 置真。
     """
-    if not lying_ts and not wide_ts:
+    shape_ts = shape_ts or []
+    if not lying_ts and not wide_ts and not shape_ts:
         return rows
     wide_ts = wide_ts or []
     out: List[VisionOut] = []
     for row in rows:
         ts = int(row.ts)
-        hits = sum(1 for item in lying_ts if abs(item - ts) <= window_ms)
-        wide_hits = sum(1 for item in wide_ts if abs(item - ts) <= WIDE_WINDOW_MS)
+        # 只回看、不前瞻：用 |item-ts| 会让倒地证据"提前"出现（倒地前 2 s 就报），
+        # 和时序层"必须持续"的口径相反。
+        hits = sum(1 for item in lying_ts if 0 <= ts - item <= window_ms)
+        wide_hits = sum(1 for item in wide_ts if 0 <= ts - item <= WIDE_WINDOW_MS)
+        shape_hits = sum(1 for item in shape_ts if 0 <= ts - item <= window_ms)
         fall = float(row.fall_prob)
         kpts_ok = bool(row.keypoints_ok)
-        if hits >= min_hits:
+        if hits >= min_hits or shape_hits >= SHAPE_MIN_HITS:
             fall = max(fall, prob)
+        if shape_hits >= SHAPE_MIN_HITS:
+            kpts_ok = True
         if wide_hits >= WIDE_MIN_HITS:
             fall = max(fall, prob)
             kpts_ok = True
@@ -213,6 +264,16 @@ class FeatureResult:
     mode: str
     # 逐帧人体关键点（与 vision.json 同帧序），写 source_kpts.jsonl 供回放显示"每个人在哪"
     kpts_rows: List[dict] = field(default_factory=list)
+    # 紧急按钮面板（归一化 x1,y1,x2,y2）与"够不到按钮"的帧时间戳
+    button_box: Optional[List[float]] = None
+    button_source: str = ""
+    button_unreach_ts: List[int] = field(default_factory=list)
+    # 「手/腕卡在门缝里」命中的帧时间戳（门区可信时才算）
+    hand_stuck_ts: List[int] = field(default_factory=list)
+    # 「持续贴门 + 同一人手从门缝向外拉开」同时成立的帧时间戳
+    door_forced_ts: List[int] = field(default_factory=list)
+    # 整段里各姿态出现的次数（upright / crouch / lying / unknown），用于给告警补判据
+    posture_counts: Dict[str, int] = field(default_factory=dict)
 
 
 def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
@@ -270,9 +331,11 @@ def detect_feature_mode(base_dir: Optional[Path] = None) -> Tuple[str, bool]:
         return "pose", True
     if find_spec("onnxruntime") is not None and onnx.is_file() and onnx.stat().st_size > 0:
         return "pose", True
-    # cv2.dnn 可直接读 yolo11n-pose.onnx（与实时链路同一权重），不需要 ultralytics/onnxruntime
-    cv2_onnx = base / "models" / "yolo11n-pose.onnx"
-    if cv2_onnx.is_file() and cv2_onnx.stat().st_size > 0 and find_spec("cv2") is not None:
+    # cv2.dnn 可直接读 yolo26s / yolo11n-pose.onnx（与实时链路同一权重），不需要 ultralytics/onnxruntime
+    if find_spec("cv2") is not None and any(
+        (base / "models" / name).is_file() and (base / "models" / name).stat().st_size > 0
+        for name in ("yolo26s-pose.onnx", "yolo11n-pose.onnx")
+    ):
         return "pose", True
     return "heuristic", False
 
@@ -532,6 +595,7 @@ class Cv2PoseBackend:
             from vision.geometry import FallFeatures, Person, fall_features
             from vision.temporal import FallFilter
 
+            from . import button as button_svc
             from . import door as door_svc
             from . import realtime as rt
         except Exception as exc:  # noqa: BLE001
@@ -571,6 +635,14 @@ class Cv2PoseBackend:
         last_door_persons: List[float] = []
         lying_ts: List[int] = []
         wide_ts: List[int] = []
+        shape_ts: List[int] = []
+        button_unreach_ts: List[int] = []
+        hand_stuck_ts: List[int] = []
+        door_forced_ts: List[int] = []
+        posture_counts: Dict[str, int] = {}
+        button_panel: Optional[Any] = None
+        button_scan_samples = 0
+        button_unreach_since = 0
         try:
             width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
@@ -583,18 +655,30 @@ class Cv2PoseBackend:
             # 姿态推理按 ~5 Hz 采样：600 s 长视频也能落在 600 s 任务预算内，
             # 倒地 3 s 窗口仍有约 15 个样本，足够 FallFilter 投票。
             sample_step = max(int(step_value), int(round(fps_value / 5.0)) or 1)
-            # 门区：客户端表单坐标优先；否则用首帧自动候选；都没有就标「未识别」
+            # 门区：客户端表单坐标优先；否则多帧自动共识；都没有就标「未识别」。
+            # 过小 / 过长条的门区直接视为无效，避免一次误标让「靠近门」恒为 1.0。
             if door_roi:
                 _x1, _y1, _x2, _y2 = resolve_door_roi(door_roi, width, height)[0]
                 door = door_svc.parse_roi(
                     "%.4f,%.4f,%.4f,%.4f"
                     % (_x1 / width, _y1 / height, _x2 / width, _y2 / height)
                 )
+                if door is not None and not door_svc.plausible(door):
+                    log.info("upload_door_roi_implausible: 已忽略过小的门区标定")
+                    door = None
             else:
                 door = None
             if door is None:
                 door = door_svc.UNIDENTIFIED
             roi_source = "client" if door.source == door_svc.SOURCE_CONFIGURED else door.source
+            door_consensus = door_svc.DoorConsensus(window=20, min_hits=3)
+            panel_consensus = button_svc.PanelConsensus(
+                window=BUTTON_PANEL_SCAN_SAMPLES, min_hits=BUTTON_PANEL_MIN_HITS
+            )
+            hand_tracker = hand_stuck_svc.HandStuckTracker(
+                hand_stuck_svc.HAND_STUCK_PERSIST_SEC
+            )
+            door_action_tracker = door_action_svc.DoorActionTracker()
             while True:
                 if time.monotonic() > float(deadline):
                     raise UploadTimeout(rows, index)
@@ -603,11 +687,6 @@ class Cv2PoseBackend:
                     break
                 ts = ts_of_frame(start_ts_ms, fps_value, index)
                 if index % sample_step == 0:
-                    if not door.identified and index <= 120:
-                        candidate = door_svc.detect_candidate(image)
-                        if candidate is not None:
-                            door = candidate
-                            roi_source = door.source
                     boxes, kpts = _detect_tta(detector, image)
                     # 人数去噪：丢掉过小的残框，再取最近 5 个采样帧的中位数（压住单帧漏检）
                     # 另外过滤手机录屏里的 UI 元素（头像/按钮/水印）：这类框贴着画面边缘、
@@ -626,6 +705,44 @@ class Cv2PoseBackend:
                         if near_edge and bw_ * bh_ < 0.03 * float(width * height):
                             continue
                         valid_pairs.append((box, kp))
+                    # 弱检测：可见关键点少、面积又小 —— 这类基本都是 TTA 裁出来的碎片或
+                    # 背景误检（实测：躺姿那段 1.6× 放大路会切出"半个人"；画面顶部的
+                    # 显示屏会被检成一个 6 点的小人）。只在还留得下强检测时才丢，避免把
+                    # 远处的小人整帧清空。
+                    if len(valid_pairs) > 1:
+                        strong = [
+                            (box, kp)
+                            for box, kp in valid_pairs
+                            if sum(1 for p in kp if float(p[2]) > vcfg.fall.kpt_conf) >= 10
+                            or float(box[2]) * float(box[3]) >= 0.015 * float(width * height)
+                        ]
+                        if strong:
+                            valid_pairs = strong
+                    # 门区自动识别：单帧要极高置信（>=0.93）才直接采纳，否则只进跨帧共识；
+                    # 候选被人体框盖住一半以上直接丢（那种"门"其实是站着的人）。
+                    # 注意：不要把门槛放松到 0.9 以下 —— 实测放松后每段片子都能"识别"出门区，
+                    # 但那是人的轮廓；而 door_approach 一动，`door_open` 旁证（人数/贴门下降）
+                    # 就会误触发，把"困人"判成"门开着"，困人结论整体丢失。
+                    if not door.identified and index <= 150:
+                        candidate = door_svc.detect_candidate(
+                            image, min_confidence=DOOR_CANDIDATE_CONF
+                        )
+                        if candidate is not None and not door_svc.covered_by_people(
+                            candidate, [box for box, _kp in valid_pairs], width, height
+                        ):
+                            accepted = (
+                                candidate
+                                if candidate.confidence >= 0.93
+                                else door_consensus.add(candidate)
+                            )
+                            if accepted is not None:
+                                door = accepted
+                                roi_source = door.source
+                                log.info(
+                                    "upload_door_auto source=%s conf=%.2f",
+                                    door.source,
+                                    door.confidence,
+                                )
                     count_window.append(min(PERSON_COUNT_MAX, len(valid_pairs)))
                     ordered_counts = sorted(count_window)
                     merged = FallFeatures()
@@ -636,15 +753,20 @@ class Cv2PoseBackend:
                     frame_scores: List[float] = []
                     frame_fall: List[float] = []
                     frame_door: List[float] = []
+                    frame_fallen: List[bool] = []
                     for box, kp in valid_pairs:
                         person = Person(
                             keypoints=kp,
                             bbox=[box[0], box[1], box[0] + box[2], box[1] + box[3]],
                         )
-                        feat = fall_features(person, vcfg.fall)
+                        feat = fall_features(person, vcfg.fall, (width, height))
                         merged.evaluable = merged.evaluable or feat.evaluable
                         merged.suspect = merged.suspect or feat.suspect
                         merged.crouch_like = merged.crouch_like or feat.crouch_like
+                        merged.shape_lying = merged.shape_lying or feat.shape_lying
+                        if feat.evaluable:
+                            posture_counts[feat.posture] = posture_counts.get(feat.posture, 0) + 1
+                        frame_fallen.append(bool(feat.suspect and feat.evaluable))
                         visible = int(sum(1 for point in kp if float(point[2]) > vcfg.fall.kpt_conf))
                         visible_best = max(visible, visible_best)
                         approach = door_svc.approach(box, door, width, height)
@@ -658,7 +780,7 @@ class Cv2PoseBackend:
                         )
                         confs = [float(point[2]) for point in kp if float(point[2]) > 0.3]
                         frame_scores.append(round(sum(confs) / len(confs), 3) if confs else 0.0)
-                        frame_fall.append(round(float(rt._fall_metrics(box, kp)[0]), 3))
+                        frame_fall.append(round(float(rt._fall_metrics(box, kp, width, height)[0]), 3))
                         frame_door.append(round(float(approach), 3) if door.identified else -1.0)
                     last_persons = frame_persons
                     last_scores = frame_scores
@@ -673,8 +795,11 @@ class Cv2PoseBackend:
                     if merged.evaluable and (
                         (merged.angle_deg is not None and float(merged.angle_deg) >= LYING_ANGLE_DEG)
                         or bool(merged.head_below_hip)
+                        or bool(merged.shape_lying)
                     ):
                         lying_ts.append(int(ts))
+                    if merged.shape_lying:
+                        shape_ts.append(int(ts))
                     for box, _kp in valid_pairs:
                         bw, bh = float(box[2]), float(box[3])
                         if bh <= 0:
@@ -687,6 +812,71 @@ class Cv2PoseBackend:
                         ):
                             wide_ts.append(int(ts))
                             break
+                    # ---- 紧急按钮：先跨帧共识出面板块，再判"够不够得到" ----
+                    if button_panel is None and button_scan_samples < BUTTON_PANEL_SCAN_SAMPLES:
+                        button_scan_samples += 1
+                        candidates = button_svc.detect_panels(
+                            image, door if door.identified else None, limit=3
+                        )
+                        stable = panel_consensus.add(candidates)
+                        if stable is not None:
+                            button_panel = stable
+                            log.info(
+                                "upload_button_panel conf=%.2f box=%s",
+                                button_panel.confidence,
+                                button_panel.as_public(),
+                            )
+                    unreach_now = False
+                    if valid_pairs:
+                        # 只用「倒地 + 手没举过肩线」推断：自动识别出来的按钮面板在
+                        # 真实片子里经常落在人身上/地面上，拿它判"够得到"反而会把
+                        # 真结论压掉。人工标定过的面板走实时链路（标定值才有意义）。
+                        unreach_now = any(
+                            rt._fallen_without_reach(
+                                kp,
+                                box,
+                                frame_fallen[index_person] if index_person < len(frame_fallen) else False,
+                            )
+                            for index_person, (box, kp) in enumerate(valid_pairs)
+                        )
+                    if unreach_now:
+                        if not button_unreach_since:
+                            button_unreach_since = int(ts)
+                        elif int(ts) - button_unreach_since >= BUTTON_PERSIST_MS:
+                            button_unreach_ts.append(int(ts))
+                    else:
+                        button_unreach_since = 0
+                    # ---- 手卡门：手腕持续卡在门缝带里（门区必须可信）----
+                    hand_hit = None
+                    if hand_stuck_svc.door_trusted_for_hand_stuck(door):
+                        for _box, kp in valid_pairs:
+                            candidate = hand_stuck_svc.hand_in_seam(kp, door, width, height)
+                            if candidate is not None and (
+                                hand_hit is None or candidate.dx_ratio < hand_hit.dx_ratio
+                            ):
+                                hand_hit = candidate
+                    if hand_tracker.push(int(ts), hand_hit):
+                        hand_stuck_ts.append(int(ts))
+
+                    # 贴门 + 扒门动作：逐人计算，避免 A 贴门、B 抬手被拼成一条告警。
+                    action_people = []
+                    for person_index, (box, kp) in enumerate(valid_pairs):
+                        approach = door_svc.approach(box, door, width, height)
+                        wrist_samples = []
+                        for wrist in (9, 10):
+                            try:
+                                if float(kp[wrist][2]) >= 0.30:
+                                    wrist_samples.append(
+                                        (wrist, float(kp[wrist][0]), float(kp[wrist][1]))
+                                    )
+                            except (TypeError, ValueError, IndexError):
+                                continue
+                        action_people.append((person_index, approach, wrist_samples))
+                    action = door_action_tracker.push(
+                        int(ts), action_people, door, width, height
+                    )
+                    if action.forced:
+                        door_forced_ts.append(int(ts))
                 # 每帧都写一条关键点（未采样的帧沿用上一帧），供回放逐帧显示每个人
                 kpts_rows.append(
                     {
@@ -718,7 +908,7 @@ class Cv2PoseBackend:
             raise FeatureDecodeError("视频无法解码")
         # 召回补救：断档填充 + 持续倒地，只在写盘前做一次，判决仍走原来的规则
         rows = _fill_short_gaps(rows)
-        rows = _apply_lying_evidence(rows, lying_ts, wide_ts)
+        rows = _apply_lying_evidence(rows, lying_ts, wide_ts, shape_ts)
         progress(index, total or index)
         return FeatureResult(
             rows=rows,
@@ -726,6 +916,12 @@ class Cv2PoseBackend:
             low_conf_count=0,
             mode=self.mode,
             kpts_rows=kpts_rows,
+            button_box=None if button_panel is None else button_panel.as_public(),
+            button_source="" if button_panel is None else str(button_panel.source),
+            button_unreach_ts=button_unreach_ts,
+            hand_stuck_ts=hand_stuck_ts,
+            door_forced_ts=door_forced_ts,
+            posture_counts=posture_counts,
         )
 
 
@@ -797,6 +993,12 @@ def extract_rows(
                 low_conf_count=result.low_conf_count,
                 mode=result.mode,
                 kpts_rows=result.kpts_rows,
+                button_box=result.button_box,
+                button_source=result.button_source,
+                button_unreach_ts=result.button_unreach_ts,
+                hand_stuck_ts=result.hand_stuck_ts,
+                door_forced_ts=result.door_forced_ts,
+                posture_counts=result.posture_counts,
             )
         return result
     except (PoseUnavailable, ValueError) as exc:

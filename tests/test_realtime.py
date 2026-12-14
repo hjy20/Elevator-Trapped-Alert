@@ -5,6 +5,7 @@
 """
 import unittest
 
+from service import button as button_svc
 from service import realtime as rt
 
 
@@ -130,11 +131,78 @@ class FallGeometryTest(unittest.TestCase):
         self.assertGreaterEqual(prob, 0.80)
         self.assertTrue(raw)
 
-    def test_missing_legs_never_reports_fall(self):
+    def test_missing_legs_horizontal_body_is_fall(self):
+        """腿被画面裁掉、但人已经横过来 —— 旧规则要求膝/踝可见，这里必须能判。
+
+        电梯摄像头装在轿厢顶部，人躺下后腿脚常常出画面；旧实现
+        （下肢 >= 2 点 + 躯干角 > 65°）在这种机位下永远判不出倒地。
+        """
         kp = self._kpts({5: (100, 100), 6: (120, 100), 11: (150, 100), 12: (160, 100)})
         prob, raw = rt._fall_metrics((95, 95, 80, 60), kp)
+        self.assertGreaterEqual(prob, 0.80)
+        self.assertTrue(raw)
+
+    def test_missing_legs_upright_body_is_not_fall(self):
+        """腿不可见但身体仍是竖长条：没有倒地证据，不许报。"""
+        kp = self._kpts({5: (100, 100), 6: (120, 100), 11: (105, 260), 12: (115, 260)})
+        prob, raw = rt._fall_metrics((95, 95, 60, 200), kp)
         self.assertEqual(prob, 0.0)
         self.assertFalse(raw)
+
+    def test_squatting_is_crouch_not_fall(self):
+        """蹲下：髋部很低，但躯干长度没变（不压扁）→ 判蹲下，不判倒地。"""
+        kp = self._kpts({
+            5: (100, 180), 6: (140, 180),
+            11: (105, 320), 12: (135, 320),
+            13: (100, 300), 14: (140, 300),
+            15: (100, 335), 16: (140, 335),
+        })
+        prob, raw = rt._fall_metrics((90, 140, 80, 200), kp)
+        self.assertLessEqual(prob, 0.20)
+        self.assertFalse(raw)
+
+    def test_squatting_in_corner_is_not_fall(self):
+        """鱼眼俯视里"蹲在角落"：人变矮变宽、躯干仍竖直、头在髋上面 → 蹲坐，不是倒地。
+
+        旧形状判据（只看框宽/高 + 躯干被压短）会把这种姿态误判成倒地，
+        实测某段片子里人蹲坐在角落按按钮，躯干角 0~17°、框宽/高 0.96~1.10。
+        """
+        kp = self._kpts({
+            5: (480, 545), 6: (430, 560),       # 肩宽 ~52px
+            11: (460, 620), 12: (450, 626),     # 肩-髋 ~70px（躯干被透视压短）
+            13: (600, 640), 14: (470, 660),     # 膝/踝可见但都贴着地面
+            15: (660, 700), 16: (480, 720),
+        })
+        prob, raw = rt._fall_metrics((370, 430, 340, 380), kp)
+        self.assertLessEqual(prob, 0.35)
+        self.assertFalse(raw)
+
+    def test_flat_body_is_still_fall(self):
+        """完全压平（竖向跨度 ≈ 肩宽）时不再看角度 —— 那是真躺下了。"""
+        kp = self._kpts({
+            5: (480, 545), 6: (430, 560),
+            11: (470, 560), 12: (465, 562),     # 肩中点-髋中点只有 ~15px
+        })
+        prob, raw = rt._fall_metrics((370, 430, 340, 380), kp)
+        self.assertGreaterEqual(prob, 0.80)
+        self.assertTrue(raw)
+
+    def test_wrist_reach_up_and_fallen_without_reach(self):
+        panel = button_svc.ButtonPanel(0.6, 0.3, 0.7, 0.4, 1.0, "configured")
+        raised = self._kpts({5: (100, 300), 6: (140, 300), 9: (120, 200), 10: (130, 380)})
+        self.assertTrue(rt._wrist_reach_up(raised, (90, 280, 80, 200)))
+        self.assertFalse(rt._fallen_without_reach(raised, (90, 280, 80, 200), True))
+
+        down = self._kpts({5: (100, 300), 6: (140, 300), 9: (110, 400), 10: (130, 420)})
+        self.assertFalse(rt._wrist_reach_up(down, (90, 280, 80, 200)))
+        self.assertTrue(rt._fallen_without_reach(down, (90, 280, 80, 200), True))
+        # 站着的人手放下是正常姿态，不参与"够不到"判定
+        self.assertFalse(rt._fallen_without_reach(down, (90, 280, 80, 200), False))
+
+        ok, _dist = rt._person_can_reach_button(
+            (90, 400, 80, 200), down, panel, 1000, 1000, True
+        )
+        self.assertFalse(ok)
 
 
 class DoorGeometryTest(unittest.TestCase):
@@ -159,6 +227,83 @@ class DoorGeometryTest(unittest.TestCase):
         _approach, stuck = rt._box_door_metrics((0, 700, 200, 200), 1000, 1000, roi)
         self.assertFalse(stuck)
 
+    def test_blackout_needs_persistent_dark_and_recent_person(self):
+        now = 100_000
+        # 黑屏 2.5s，黑屏前 0.8s 还有人 → 命中
+        self.assertTrue(rt._blackout_hit(now, now - 2500, now - 3300))
+        # 只黑了 1s → 不命中
+        self.assertFalse(rt._blackout_hit(now, now - 1000, now - 1500))
+        # 黑屏前 3s 就没有人了 → 不命中
+        self.assertFalse(rt._blackout_hit(now, now - 2500, now - 5500))
+        # 从未有人 → 不命中
+        self.assertFalse(rt._blackout_hit(now, now - 2500, 0))
+
+    def test_wrist_near_door_seam_is_pry(self):
+        roi = (0.2, 0.3, 0.8, 0.9, 0.5)
+        kp = [[0.0, 0.0, 0.0] for _ in range(17)]
+        kp[7] = [500.0, 500.0, 0.9]   # 门缝中线 x=500
+        self.assertTrue(rt._wrist_door_pry(kp, 1000, 1000, roi))
+        kp[7] = [250.0, 500.0, 0.9]   # 离门缝太远
+        self.assertFalse(rt._wrist_door_pry(kp, 1000, 1000, roi))
+        kp[7] = [500.0, 100.0, 0.9]   # 门区上方，不在门框内
+        self.assertFalse(rt._wrist_door_pry(kp, 1000, 1000, roi))
+        kp[7] = [500.0, 500.0, 0.1]   # 关键点不可信
+        self.assertFalse(rt._wrist_door_pry(kp, 1000, 1000, roi))
+
+    def test_button_calibration_persists(self):
+        import pathlib
+        import tempfile
+
+        from service import config
+
+        old_base = config.BASE_DIR
+        old_worker = rt._WORKER
+        rt._WORKER = None
+        with tempfile.TemporaryDirectory() as tmp:
+            config.BASE_DIR = pathlib.Path(tmp)
+            try:
+                result = rt.set_button_from_points(0.6, 0.3, 0.7, 0.4)
+                self.assertIsNotNone(result)
+                self.assertEqual(result["button_box"], [0.6, 0.3, 0.7, 0.4])
+                panel = rt.load_saved_button()
+                self.assertIsNotNone(panel)
+                self.assertEqual(panel.source, "configured")
+            finally:
+                config.BASE_DIR = old_base
+                rt._WORKER = old_worker
+
+    def test_emergency_button_reach(self):
+        panel = button_svc.ButtonPanel(0.6, 0.3, 0.7, 0.4, 1.0, "configured")
+        size = (1000, 1000)
+
+        def kp(points):
+            out = [[0.0, 0.0, 0.0] for _ in range(17)]
+            for index, value in points.items():
+                out[index] = list(value)
+            return out
+
+        # 站姿成年人：肩部足够高，按钮可达
+        tall = kp({5: (500, 350, 0.9), 6: (520, 350, 0.9), 7: (480, 600, 0.9), 8: (540, 600, 0.9)})
+        ok, _ = rt._person_can_reach_button((400, 200, 200, 600), tall, panel, *size, False)
+        self.assertTrue(ok)
+
+        # 个子矮：按钮底边高于「肩部 - 0.55×身高」的可达高度
+        short = kp({5: (500, 575, 0.9), 6: (520, 575, 0.9), 7: (480, 760, 0.9), 8: (540, 760, 0.9)})
+        ok, gap = rt._person_can_reach_button((400, 500, 150, 300), short, panel, *size, False)
+        self.assertFalse(ok)
+        self.assertGreater(gap, 0)
+
+        # 倒地且手腕离按钮很远：够不到
+        fallen = kp({7: (450, 750, 0.9), 8: (550, 760, 0.9)})
+        ok, _ = rt._person_can_reach_button((400, 700, 300, 120), fallen, panel, *size, True)
+        self.assertFalse(ok)
+
+        # 倒地但手正好在按钮区：够得到
+        hand_on = kp({7: (650, 350, 0.9), 8: (660, 360, 0.9)})
+        ok, dist = rt._person_can_reach_button((400, 700, 300, 120), hand_on, panel, *size, True)
+        self.assertTrue(ok)
+        self.assertEqual(dist, 0.0)
+
 
 class PayloadTest(unittest.TestCase):
     def setUp(self):
@@ -172,7 +317,10 @@ class PayloadTest(unittest.TestCase):
             "watermark", "fps_effective", "frames_read", "frames_dropped",
             "frame_seq", "last_frame_ts", "width", "height", "reconnect_count",
             "last_gap_ms", "person_count", "fall_prob", "fall", "stuck_at_door",
-            "door_approach", "door_roi", "door_box", "door_conf", "dwell_live_sec",
+            "door_pry", "door_approach", "door_roi", "door_box", "door_conf",
+            "dwell_live_sec", "blackout", "blackout_sec", "luma",
+            "button_box", "button_conf", "button_source", "button_unreachable", "button_fall",
+            "door_near", "hand_open", "door_forced_open",
             "trap_door", "trap_persons", "kpts_source",
         }
         self.assertEqual(set(payload.keys()), expected)
