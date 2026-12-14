@@ -1,4 +1,4 @@
-# 电梯困人主动预警 —— Git 忽略规则
+﻿# 电梯困人主动预警 —— Git 忽略规则
 # A / C 两侧规则并集；common/demo_data 下的 mp4/npy 必须保留。
 
 # --- 敏感配置 ---
@@ -48,3 +48,6 @@ desktop.ini
 *.iml
 # --- 界面截图（本地验证用） ---
 _ui_shots/
+
+# ultralytics 运行时生成的配置目录（训练/导出会重建）
+Ultralytics/
