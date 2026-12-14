@@ -167,6 +167,14 @@ body > *:not(#opsRoot):not(#uploadPanel):not(#loginScreen) { display: none !impo
   font-family: Consolas, monospace; font-size: 10px; color: #5f6f82;
   border: 1px solid #e2e7ee; border-radius: 5px; padding: 1px 5px; background: #fff;
 }
+/* 顶栏摄像头权限入口（仅实时监控页显示，替代原搜索框） */
+.o-cam-perm { margin-left: 18px; gap: 7px; height: 34px; }
+.o-cam-perm svg { width: 15px; height: 15px; }
+.o-cam-perm.granted {
+  color: var(--ogreen, #16a34a);
+  border-color: #bfe6cd; background: #f0faf4;
+}
+.o-cam-perm:disabled { opacity: .6; cursor: wait; }
 .o-top-right { margin-left: auto; display: flex; align-items: center; gap: 16px; }
 .o-demo {
   font-size: 11px; font-weight: 700; letter-spacing: 1.5px;
