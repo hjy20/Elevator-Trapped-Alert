@@ -168,6 +168,7 @@
     liveBuilt: false, upBuilt: false, alBuilt: false, anBuilt: false, dvBuilt: false,
     sigTimer: null, lastJudgeAt: 0,
     selAlert: null, alFilter: "all", alQuery: "", alChecked: {},
+    upDelArmed: {},
     anRange: "7d"
   };
 
@@ -1173,14 +1174,17 @@
         var stCls = UP_STATE_CLS[st] || "s-wait";
         var dur = it.duration_ms ? (it.duration_ms / 1000).toFixed(1) + " 秒" : "—";
         var alN = (it.alert_ids || []).length;
+        var armed = !!state.upDelArmed[it.upload_id];
         return '<div class="o-up-row" data-up="' + esc(it.upload_id) + '">' +
           '<div><div class="o-up-name">' + esc(it.original_name || it.upload_id) + "</div>" +
             '<div class="o-up-sub">' + dur + " · " + fmtBytes(it.bytes) + " · " + esc(it.source_id || "") + "</div></div>" +
           '<div><span class="o-ustate ' + stCls + '">' + esc(stLabel) + "</span></div>" +
           "<div>" + (alN ? alN + " 条" : "—") + "</div>" +
           "<div>" + fmtDTShort(it.received_ms) + "</div>" +
-          '<div class="o-up-acts"><button type="button" class="o-link" data-up-cam="' + esc(it.source_id || "") + '">查看画面</button>' +
-            '<button type="button" class="o-link danger" data-up-del="' + esc(it.upload_id) + '">删除</button></div>' +
+          '<div class="o-up-acts">' + (armed
+            ? '<button type="button" class="o-link danger armed" data-up-del="' + esc(it.upload_id) + '">确认删除</button>'
+            : '<button type="button" class="o-link" data-up-cam="' + esc(it.source_id || "") + '">查看画面</button>' +
+              '<button type="button" class="o-link danger" data-up-del="' + esc(it.upload_id) + '">删除</button>') + '</div>' +
         "</div>";
       }).join("");
       $$("#oUpRows .o-up-row").forEach(function (row) {
@@ -1197,7 +1201,11 @@
         }
         if (delBtn) {
           delBtn.addEventListener("click", function () {
-            armConfirm(delBtn, function () {
+            // 删除二次确认的状态必须存在 state 上：表格每 5 秒 refreshAll 重建 DOM，
+            // 挂在按钮节点上的 __armed 会被丢掉，导致「再点一次确认」永远点不到。
+            if (state.upDelArmed[id]) {
+              clearTimeout(state.upDelArmed[id]);
+              delete state.upDelArmed[id];
               fetchJSON("/api/v1/upload/items/" + encodeURIComponent(id), { method: "DELETE" })
                 .then(function () {
                   toast("已删除上传记录（服务端同步清理）");
@@ -1207,7 +1215,13 @@
                   toast("删除失败：记录可能已过期（24 小时 TTL）");
                   refreshAll();
                 });
-            });
+              return;
+            }
+            state.upDelArmed[id] = setTimeout(function () {
+              delete state.upDelArmed[id];
+              if (state.page === "upload") renderUpload();
+            }, 3000);
+            renderUpload();
           });
         }
       });
