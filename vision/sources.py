@@ -30,7 +30,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .config import MODEL_DIR, VisionConfig, resolve_path
+from .config import MODEL_DIR, VisionConfig, pose_session_options, resolve_path
 from .geometry import Person
 
 __all__ = [
@@ -298,7 +298,9 @@ class OnnxPoseBackend(PoseBackend):
         for preferred in ("AscendExecutionProvider", "CUDAExecutionProvider"):
             if preferred in available:
                 providers.insert(0, preferred)
-        self.session = ort.InferenceSession(str(path), providers=providers)
+        self.session = ort.InferenceSession(
+            str(path), sess_options=pose_session_options(), providers=providers
+        )
         self.path = path
         self.input_name = self.session.get_inputs()[0].name
         # 权重可能是固定输入尺寸（仓库里的 yolo11n-pose.onnx 就是 640x640），

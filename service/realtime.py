@@ -761,8 +761,16 @@ class _PoseDetector:
         try:
             import onnxruntime as ort
 
+            try:
+                from vision.config import pose_session_options
+
+                session_options = pose_session_options()
+            except Exception:  # noqa: BLE001 - 拿不到选项就用 ORT 默认线程
+                session_options = None
             self.session = ort.InferenceSession(
-                str(model_path), providers=["CPUExecutionProvider"]
+                str(model_path),
+                sess_options=session_options,
+                providers=["CPUExecutionProvider"],
             )
             self.input_name = self.session.get_inputs()[0].name
         except Exception:  # noqa: BLE001 - 没装 onnxruntime / 模型不兼容时回退 cv2.dnn

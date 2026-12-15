@@ -41,6 +41,7 @@ __all__ = [
     "DEFAULT_CONFIG",
     "load_config",
     "list_rois",
+    "pose_session_options",
 ]
 
 # ---------------------------------------------------------------------------
@@ -366,3 +367,25 @@ def load_config(path: "str | Path | None" = None, *, overrides: Optional[Dict[st
     if overrides:
         config.apply_overrides(overrides)
     return config
+
+
+def pose_session_options() -> Any:
+    """ONNX Runtime 会话选项：默认只给 4 个 intra-op 线程。
+
+    这个模型只有 640×640、算力需求小，在核多的机器上开满线程反而互相抢核：
+    本机（32 逻辑核）实测单帧默认线程 147 ms、4 线程 68 ms、16 线程 391 ms。
+    ``POSE_INTRA_THREADS`` 可覆盖；没装 onnxruntime 时返回 None，调用方自行回退。
+    """
+    try:
+        import onnxruntime as ort
+    except Exception:  # noqa: BLE001 - 没装 onnxruntime 时由调用方回退 cv2.dnn
+        return None
+    raw = os.environ.get("POSE_INTRA_THREADS", "4").strip()
+    try:
+        threads = max(1, int(raw))
+    except ValueError:
+        threads = 4
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    return options
