@@ -492,7 +492,14 @@ body > *:not(#opsRoot):not(#uploadPanel):not(#loginScreen) { display: none !impo
   overflow: hidden;
   border: 1px solid #0c131c;
   background: #0a0f16;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: var(--cam-ar, 16 / 9);
+}
+/* 竖屏源：宽度自适应居中，高度受限，按 --cam-ar 真实比例完整显示 */
+#camPanel.ops-cam .cam-media.cam-portrait {
+  width: auto; max-width: calc(100% - 24px); height: min(78vh, 760px); margin-inline: auto;
+}
+@media (max-width: 768px) {
+  #camPanel.ops-cam .cam-media.cam-portrait { height: min(74vh, 660px); }
 }
 #camPanel.ops-cam .cam-media video { background: #0a0f16; }
 #camPanel.ops-cam .cam-badge { background: rgba(9, 14, 20, .84); border-color: rgba(255,255,255,.14); color: #eef3f8; }

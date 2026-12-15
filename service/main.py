@@ -676,7 +676,7 @@ if config.DASHBOARD_DIR.exists():
 
 
 def main() -> None:
-    uvicorn.run(app, host="0.0.0.0", port=config.PORT, log_level="info")
+    uvicorn.run(app, host=config.HOST, port=config.PORT, log_level="info")
 
 
 if __name__ == "__main__":

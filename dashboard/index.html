@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>电梯困人主动预警 · 运营控制台</title>
 <script>
 /* 已有登录会话时先标记，避免刷新时闪一下登录页。 */
@@ -10,9 +10,11 @@ try {
   if (sessionStorage.getItem("elevator-ops-auth")) document.documentElement.classList.add("is-authed");
 } catch (e) {}
 </script>
-<link rel="stylesheet" href="css/style.css?v=20261215c" />
-<link rel="stylesheet" href="css/ops.css?v=20261215c" />
-<link rel="stylesheet" href="css/login.css?v=20261215c" />
+<link rel="stylesheet" href="css/style.css?v=20261215f" />
+<link rel="stylesheet" href="css/ops.css?v=20261215f" />
+<link rel="stylesheet" href="css/login.css?v=20261215f" />
+<!-- 响应式：窄屏自动加载移动端布局，宽屏不加载，根网址即可同时服务电脑和手机 -->
+<link rel="stylesheet" href="css/mobile.css?v=20261215f" media="(max-width: 900px)" />
 <link rel="icon" href="css/icon.svg" type="image/svg+xml" />
 </head>
 <body>
@@ -154,8 +156,8 @@ try {
   <div id="upLive" class="sr-only" role="status" aria-live="polite"></div>
 </section>
 
-<script src="js/video.js?v=20261215c"></script>
-<script src="js/auth.js?v=20261215c"></script>
+<script src="js/video.js?v=20261215f"></script>
+<script src="js/auth.js?v=20261215f"></script>
 <script>
 "use strict";
 
@@ -365,6 +367,26 @@ function camMap(w, h) {
   const scale = Math.min(w / size.iw, h / size.ih);
   const contentW = size.iw * scale, contentH = size.ih * scale;
   return { offX: (w - contentW) / 2, offY: (h - contentH) / 2, sx: scale, sy: scale };
+}
+// 画面容器跟随当前源真实宽高比：横屏维持 16/9 观感，竖屏改为竖屏容器，
+// 避免 object-fit:contain 在固定 16/9 容器里留大黑边。比例变化后强制重绘叠加层。
+let camArKey = "";
+function camApplyAspect(iw, ih) {
+  if (!camMark || !(iw > 0) || !(ih > 0)) return;
+  const portrait = ih > iw;
+  const key = (portrait ? "P" : "L") + ":" + iw + "x" + ih;
+  if (key === camArKey) return;
+  camArKey = key;
+  camMark.style.setProperty("--cam-ar", iw + " / " + ih);
+  camMark.classList.toggle("cam-portrait", portrait);
+  camDrawnTime = -1; camDrawnStamp = -1; // canvas 尺寸变了，下一帧重画叠加
+}
+function camResetAspect() {
+  camArKey = "";
+  if (!camMark) return;
+  camMark.style.removeProperty("--cam-ar");
+  camMark.classList.remove("cam-portrait");
+  camDrawnTime = -1; camDrawnStamp = -1;
 }
 function camFrameAt(t) {
   const max = camSource ? camSource.frames - 1 : 0;
@@ -842,6 +864,10 @@ camSel.addEventListener("change", () => {
 });
 camPlayBtn.addEventListener("click", camPlayPause);
 camRetryBtn.addEventListener("click", camRetryNow);
+camVideo.addEventListener("loadedmetadata", () => {
+  // 回放源：按视频真实宽高比调整容器（竖屏视频不再塞进 16:9 留黑边）
+  if (!RT_ON) camApplyAspect(camVideo.videoWidth, camVideo.videoHeight);
+});
 camVideo.addEventListener("playing", () => {
   camRetry = 0;
   if (camState !== "STALLED") camSetState("PLAYING", "播放中");
@@ -989,6 +1015,7 @@ function rtFitDraw(img) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const iw = img.naturalWidth || 4, ih = img.naturalHeight || 3;
+  camApplyAspect(iw, ih); // 实时帧也按真实比例调整容器
   const scale = Math.min(w / iw, h / ih);
   const dw = iw * scale, dh = ih * scale;
   ctx.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
@@ -1169,6 +1196,7 @@ function rtUpdateButton() {
 
 function rtEnter(d) {
   RT_ON = true;
+  camResetAspect(); // 实时帧比例由首帧决定，先清掉回放源残留的竖屏/比例
   try { camVideo.pause(); camVideo.removeAttribute("src"); camVideo.load(); } catch (e) {}
   camVideo.style.display = "none";
   camText(camWmEl, (d && d.watermark) || "实时画面 · 非取证");
@@ -2101,6 +2129,6 @@ try {
 } catch (e) {}
 // === UP-END ===
 </script>
-<script src="js/ops.js?v=20261215c"></script>
+<script src="js/ops.js?v=20261215f"></script>
 </body>
 </html>

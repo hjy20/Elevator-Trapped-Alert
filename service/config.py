@@ -49,6 +49,7 @@ def _f(name: str, default: float) -> float:
 
 DB_MODE = _s("DB_MODE", "sqlite").lower() or "sqlite"        # rds | sqlite
 CACHE_MODE = _s("CACHE_MODE", "memory").lower() or "memory"   # redis | memory
+HOST = _s("HOST", "0.0.0.0") or "0.0.0.0"                     # 监听地址；部署在反代后应设 127.0.0.1
 PORT = _i("PORT", 18080)
 
 RDS_HOST = _s("RDS_HOST")

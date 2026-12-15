@@ -49,7 +49,7 @@ button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--u1); o
 .cam-state.warn { color: var(--u1); border-color: var(--warn-line); background: var(--warn-bg); }
 .cam-state.off { color: var(--u3); border-color: #6a2a2a; background: #2a1515; }
 #camModeBtn.mode-live { color: var(--ok); border-color: #245138; }
-.cam-media { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #070b10; overflow: hidden; }
+.cam-media { position: relative; width: 100%; aspect-ratio: var(--cam-ar, 16 / 9); background: #070b10; overflow: hidden; }
 @supports not (aspect-ratio: 16 / 9) { .cam-media { height: 0; padding-top: 56.25%; } }
 .cam-media video, .cam-media canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 .cam-media video { object-fit: contain; background: #070b10; }
@@ -90,10 +90,13 @@ html.cam-big-lock, body.cam-big-lock { overflow: hidden; }
 .cam-recog b.warn { color: var(--u1); }
 .cam-recog b.off { color: var(--u3); }
 .cam-recog #camRecogInfo { margin-left: auto; color: var(--muted); }
-@media (max-width: 1199px) { .cam-media { max-height: 260px; } }
+@media (max-width: 1199px) { .cam-media:not(.cam-portrait) { max-height: 260px; } }
+/* 竖屏源：按真实比例(-cam-ar)由 JS 注入，限高后宽度自适应并居中，完整显示不留黑边 */
+.cam-media.cam-portrait { width: auto; max-width: 100%; height: min(78vh, 760px); margin-inline: auto; }
 @media (max-width: 768px) {
   .cam-ctrl .link-btn { min-height: 44px; }
-  .cam-media { max-height: 200px; }
+  .cam-media:not(.cam-portrait) { max-height: 200px; }
+  .cam-media.cam-portrait { height: min(74vh, 660px); }
   .cam-sel { max-width: 100%; }
 }
 
