@@ -385,6 +385,8 @@ def pose_session_options() -> Any:
         threads = max(1, int(raw))
     except ValueError:
         threads = 4
+    # 小机器（2C4G 的 ECS）上线程数不能超过核数，否则又是互相抢核
+    threads = min(threads, max(1, os.cpu_count() or threads))
     options = ort.SessionOptions()
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1

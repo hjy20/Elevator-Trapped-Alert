@@ -1211,8 +1211,11 @@
                   toast("已删除上传记录（服务端同步清理）");
                   refreshAll();
                 })
-                .catch(function () {
-                  toast("删除失败：记录可能已过期（24 小时 TTL）");
+                .catch(function (err) {
+                  var msg = String((err && err.message) || "");
+                  toast(msg.indexOf("409") >= 0
+                    ? "删除失败：视频正在播放，先关闭画面再试"
+                    : "删除失败，请稍后重试");
                   refreshAll();
                 });
               return;

@@ -292,7 +292,11 @@ def uploads_root(base_dir: Optional[Path] = None) -> Path:
 
 
 def upload_dir(upload_id: str, base_dir: Optional[Path] = None) -> Path:
-    return uploads_root(base_dir) / str(upload_id)
+    """单件目录；`upload_id` 只接受 32 位十六进制（接口参数直接来自 URL，防路径穿越）。"""
+    target = str(upload_id or "").strip().lower()
+    if not _UPLOAD_ID_RE.match(target):
+        raise UploadError(400, "UP_BAD_REQUEST", "上传件 ID 非法", upload_id=str(upload_id))
+    return uploads_root(base_dir) / target
 
 
 # ---------------------------------------------------------------- 纯函数（头解析）
@@ -396,6 +400,9 @@ def _headers_lower(headers: Mapping[str, Any]) -> Dict[str, str]:
 
 
 # ---------------------------------------------------------------- 纯函数（时间/标识）
+
+# upload_id = sha256(device + 文件哈希)[:32]；接口参数只有这一种合法形态
+_UPLOAD_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def build_upload_id(device_id: str, file_sha256: str) -> str:
@@ -1237,6 +1244,21 @@ def item_payload(
     }
 
 
+def _unlink_retry(path: Path, attempts: int = 6, delay: float = 0.15) -> bool:
+    """删文件；Windows 上文件被播放占用时抛 WinError 32，短暂重试通常能过。"""
+    for index in range(attempts):
+        try:
+            if not path.exists():
+                return False
+            path.unlink()
+            return True
+        except OSError:
+            if index == attempts - 1:
+                raise
+            time.sleep(delay)
+    return False
+
+
 def delete_item(
     upload_id: str,
     purge: bool = False,
@@ -1253,30 +1275,27 @@ def delete_item(
     try:
         if purge:
             for name in (SOURCE_NAME, VISION_NAME, DECISIONS_NAME, VISION_PART_NAME, MANIFEST_NAME):
-                path = target_dir / name
-                existed = path.exists()
-                if existed:
-                    path.unlink()
-                deleted[name] = bool(existed)
+                deleted[name] = _unlink_retry(target_dir / name)
             shutil.rmtree(str(target_dir), ignore_errors=True)
         else:
-            source = target_dir / SOURCE_NAME
-            existed = source.exists()
-            if existed:
-                source.unlink()
-            deleted[SOURCE_NAME] = bool(existed)
+            deleted[SOURCE_NAME] = _unlink_retry(target_dir / SOURCE_NAME)
             # 关键：默认删除也要把 manifest 摘掉，否则 /upload/items 与配额仍会把它列出来
             # （派生数据 vision.json / decisions.json 仍保留在目录里，供追溯）
             manifest = target_dir / MANIFEST_NAME
             if manifest.exists():
                 try:
-                    manifest.unlink()
+                    _unlink_retry(manifest)
                     deleted[MANIFEST_NAME] = True
                 except OSError:
                     deleted[MANIFEST_NAME] = False
             deleted[VISION_NAME] = False
     except OSError as exc:
-        raise UploadError(409, "UP_DELETE_FAILED", "删除失败，请稍后重试", reason=type(exc).__name__)
+        raise UploadError(
+            409,
+            "UP_DELETE_FAILED",
+            "删除失败：视频可能正在播放，先关闭画面再试",
+            reason=type(exc).__name__,
+        )
 
     camera_svc.invalidate_sources()
     return {"ok": True, "upload_id": str(upload_id), "deleted": deleted}

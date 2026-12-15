@@ -572,9 +572,9 @@ class UploadTaskManager:
     def _rebuild_task(self, task_id: str) -> Optional[UploadTask]:
         try:
             upload_id, received = parse_task_id(task_id)
+            manifest_path = upload_dir(upload_id, self.base_dir) / "upload.json"
         except UploadError:
             return None
-        manifest_path = upload_dir(upload_id, self.base_dir) / "upload.json"
         data = read_manifest(manifest_path)
         if data is None:
             return None
